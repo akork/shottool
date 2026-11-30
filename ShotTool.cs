@@ -255,36 +255,42 @@ namespace ShotTool
 
         /// <summary>
         /// После снимка ждём окно редактора ShareX (до 10 секунд), затем жмём C —
-        /// в ShareX это инструмент обрезки.
+        /// в ShareX это инструмент обрезки. Асинхронный вариант для трея.
         /// </summary>
         public static void ActivateCropWhenEditorOpens()
         {
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate { ActivateCropSync(); });
+        }
+
+        /// <summary>
+        /// Синхронный вариант: ждёт редактор и жмёт C. Нужен команде --fullshot,
+        /// где процесс должен дожить до конца работы, а не выйти сразу.
+        /// </summary>
+        public static void ActivateCropSync()
+        {
+            DateTime end = DateTime.Now.AddSeconds(10);
+            while (DateTime.Now < end)
             {
-                DateTime end = DateTime.Now.AddSeconds(10);
-                while (DateTime.Now < end)
+                IntPtr h = FindEditorWindow();
+                if (h != IntPtr.Zero)
                 {
-                    IntPtr h = FindEditorWindow();
-                    if (h != IntPtr.Zero)
+                    // Дожидаемся, что редактор стал активным, и только тогда жмём C.
+                    DateTime focusEnd = DateTime.Now.AddSeconds(2);
+                    while (DateTime.Now < focusEnd && Native.GetForegroundWindow() != h)
                     {
-                        // Дожидаемся, что редактор стал активным, и только тогда жмём C.
-                        DateTime focusEnd = DateTime.Now.AddSeconds(2);
-                        while (DateTime.Now < focusEnd && Native.GetForegroundWindow() != h)
-                        {
-                            Native.SetForegroundWindow(h);
-                            System.Threading.Thread.Sleep(30);
-                        }
-                        System.Threading.Thread.Sleep(60);
-                        SendCharC();
-                        System.Threading.Thread.Sleep(60);
-                        SendCharC();
-                        Log.Write("crop shortcut sent");
-                        return;
+                        Native.SetForegroundWindow(h);
+                        System.Threading.Thread.Sleep(30);
                     }
-                    System.Threading.Thread.Sleep(50);
+                    System.Threading.Thread.Sleep(60);
+                    SendCharC();
+                    System.Threading.Thread.Sleep(60);
+                    SendCharC();
+                    Log.Write("crop shortcut sent");
+                    return;
                 }
-                Log.Write("sharex editor not found for crop shortcut");
-            });
+                System.Threading.Thread.Sleep(50);
+            }
+            Log.Write("sharex editor not found for crop shortcut");
         }
     }
 
@@ -637,8 +643,17 @@ namespace ShotTool
     static class Program
     {
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            // Режим по требованию (например, удержание F12 в AHK):
+            // снимок всего экрана через ShareX и включение обрезки, без трея и хука.
+            if (args.Length > 0 && string.Equals(args[0], "--fullshot", StringComparison.OrdinalIgnoreCase))
+            {
+                ShareXKeys.Send(0x79);          // Ctrl+Alt+Shift+F10
+                Editor.ActivateCropSync();
+                return;
+            }
+
             bool created;
             using (System.Threading.Mutex mutex = new System.Threading.Mutex(true, "Local\\ShotTool.Instance", out created))
             {

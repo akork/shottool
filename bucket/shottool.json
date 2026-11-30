@@ -1,10 +1,10 @@
 {
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Tray helper for HONOR laptops: maps the Fn+F12 screenshot key, Win+M and touchpad gestures to ShareX, and opens the last screenshot in Photos.",
   "homepage": "https://github.com/akork/shottool",
   "license": "MIT",
-  "url": "https://github.com/akork/shottool/releases/download/v1.0.1/ShotTool-1.0.1.zip",
-  "hash": "sha256:985273159f17036d2f5e8842c3546357263fe54f997d8ed5ca2f62b86aefc5a1",
+  "url": "https://github.com/akork/shottool/releases/download/v1.1.0/ShotTool-1.1.0.zip",
+  "hash": "sha256:167ef9ca41b3a6d79e6b8544b4b7a7242fcd8b6b6011b0330f8f1f85bdc1fbca",
   "post_install": [
     "$p = Start-Process -FilePath \"$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',\"$dir\\install.ps1\",'-Source',\"$dir\\ShotTool.exe\"); if ($p.ExitCode -ne 0) { throw \"install.ps1 failed: $($p.ExitCode)\" }"
   ],
