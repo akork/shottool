@@ -10,7 +10,8 @@
 //     «Win нажата одна» (иначе вылезает меню Пуск), затем ShareX получает
 //     Win+Ctrl+Alt+Shift+F8 (для Win+M) или Ctrl+Alt+Shift+F9 (для Ctrl+Alt+M).
 //  3. Жесты тачпада: Ctrl+Alt+Shift+F7 (три пальца вниз) = сохранить,
-//     Ctrl+Alt+Shift+F6 (вверх) = отмена — только когда активен редактор ShareX.
+//     Ctrl+Alt+Shift+F6 (вверх) = отмена — только когда активен редактор ShareX;
+//     тот же F6 в активном окне VLC = выход из плеера (Ctrl+Q).
 //  4. Клавиша Меню в редакторе ShareX = отменить действие (Ctrl+Z).
 //  5. Пункт трея «Редактор последнего снимка» открывает самый свежий PNG
 //     из папки снимков в «Фотографиях» Windows сразу в режиме редактирования.
@@ -294,6 +295,50 @@ namespace ShotTool
         }
     }
 
+    /// <summary>
+    /// VLC: жест «три пальца вверх» (Windows посылает Ctrl+Alt+Shift+F6) закрывает
+    /// плеер. Жмём штатное Media → Quit (Ctrl+Q): оно завершает VLC целиком,
+    /// а не только окно видео, и работает в полноэкранном режиме.
+    /// </summary>
+    static class Vlc
+    {
+        /// <summary>Активно ли окно VLC — плеер, окно видео или полноэкранный вывод.</summary>
+        public static bool IsActive()
+        {
+            IntPtr h = Native.GetForegroundWindow();
+            if (h == IntPtr.Zero) return false;
+            uint pid;
+            Native.GetWindowThreadProcessId(h, out pid);
+            if (pid == 0) return false;
+            try
+            {
+                return string.Equals(Process.GetProcessById((int)pid).ProcessName,
+                                     "vlc", StringComparison.OrdinalIgnoreCase);
+            }
+            catch { return false; }
+        }
+
+        /// <summary>
+        /// Выход из VLC: сначала снимаем модификаторы жеста (иначе VLC получит
+        /// Ctrl+Alt+Shift+Q и не найдёт такого сочетания), затем жмём Ctrl+Q.
+        /// </summary>
+        public static void Quit()
+        {
+            Native.keybd_event(0xA2, 0x1D, Native.KEYUP, IntPtr.Zero);      // Ctrl up
+            Native.keybd_event(0xA4, 0x38, Native.KEYUP, IntPtr.Zero);      // Alt up
+            Native.keybd_event(0xA0, 0x2A, Native.KEYUP, IntPtr.Zero);      // Shift up
+            System.Threading.Thread.Sleep(40);
+            Native.keybd_event(0xA2, 0x1D, 0, IntPtr.Zero);                 // Ctrl down
+            System.Threading.Thread.Sleep(20);
+            Native.keybd_event(0x51, 0x10, 0, IntPtr.Zero);                 // Q down
+            System.Threading.Thread.Sleep(30);
+            Native.keybd_event(0x51, 0x10, Native.KEYUP, IntPtr.Zero);      // Q up
+            System.Threading.Thread.Sleep(20);
+            Native.keybd_event(0xA2, 0x1D, Native.KEYUP, IntPtr.Zero);      // Ctrl up
+            Log.Write("vlc quit sent (Ctrl+Q)");
+        }
+    }
+
     /// <summary>Открытие последнего снимка в штатных «Фотографиях» Windows в режиме правки.</summary>
     static class Photos
     {
@@ -392,8 +437,9 @@ namespace ShotTool
 
     /// <summary>
     /// Глобальный низкоуровневый хук клавиатуры. Через него ловятся:
-    ///  0x78 (Fn+F12 HONOR), Win+M / Ctrl+Alt+M, F6/F7 от жестов тачпада,
-    ///  клавиша Меню (скан-код 0x5D) в редакторе ShareX.
+    ///  0x78 (Fn+F12 HONOR), Win+M / Ctrl+Alt+M, F6/F7 от жестов тачпада
+    ///  (F6 в VLC = выход из плеера), клавиша Меню (скан-код 0x5D)
+    ///  в редакторе ShareX.
     /// </summary>
     class HookManager : IDisposable
     {
@@ -461,7 +507,8 @@ namespace ShotTool
                 }
 
                 // --- Жесты тачпада (назначены в Windows на Ctrl+Alt+Shift+F7/F6) ---
-                // F7 (вниз) = сохранить, F6 (вверх) = отмена; действует только в редакторе ShareX.
+                // F7 (вниз) = сохранить, F6 (вверх) = отмена в редакторе ShareX;
+                // F6 в активном окне VLC = выход из плеера.
                 if (k.vkCode == 0x76 || k.vkCode == 0x75)
                 {
                     bool gctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
@@ -484,6 +531,16 @@ namespace ShotTool
                                 Native.keybd_event(sendKey, 0, Native.KEYUP, IntPtr.Zero);
                                 Log.Write("gesture -> key 0x" + sendKey.ToString("X2"));
                             });
+                        }
+                        return (IntPtr)1;
+                    }
+                    // В VLC «три пальца вверх» закрывают плеер, «вниз» ничего не делают.
+                    if (k.vkCode == 0x75 && gctrl && galt && gshift && Vlc.IsActive())
+                    {
+                        if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastGesture).TotalMilliseconds > 200)
+                        {
+                            lastGesture = DateTime.Now;
+                            System.Threading.ThreadPool.QueueUserWorkItem(delegate { Vlc.Quit(); });
                         }
                         return (IntPtr)1;
                     }
