@@ -47,6 +47,8 @@ Register-ScheduledTask -TaskName 'RestartShotTool' `
     -Principal $principal -Settings $settings -Force | Out-Null
 Write-Log 'task RestartShotTool registered'
 
-Start-Process $dst
-Write-Log 'started'
+# Запускаем приложение через задачу Планировщика, а не дочерним процессом:
+# иначе scoop-овский post_install с -Wait ждёт приложение и установка «зависает».
+Start-ScheduledTask -TaskName 'ShotTool'
+Write-Log 'started via task'
 'ShotTool installed to C:\Program Files\ShotTool'
