@@ -22,6 +22,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -84,6 +85,7 @@ namespace ShotTool
         public const int WH_MOUSE_LL = 14;
         public const int WM_LBUTTONDOWN = 0x0201;
         public const int WM_LBUTTONUP = 0x0202;
+        public const int WM_RBUTTONDOWN = 0x0204;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT
@@ -122,6 +124,9 @@ namespace ShotTool
 
         [DllImport("shell32.dll")]
         public static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER identifier, out RECT iconLocation);
+
+        [DllImport("gdi32.dll")]
+        public static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h);
 
         [DllImport("user32.dll")]
         public static extern IntPtr FindWindowEx(IntPtr hWndParent, IntPtr hWndChildAfter, string lpszClass, string lpszWindow);
@@ -214,6 +219,12 @@ namespace ShotTool
     {
         public const string Exe = @"C:\Users\ak\scoop\apps\sharex\current\ShareX.exe";
         public const string ShotsDir = @"C:\Users\ak\ss-pc";
+
+        /// <summary>Папка загрузок пользователя.</summary>
+        public static string DownloadsDir
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads"); }
+        }
 
         /// <summary>Снимки сначала лежат здесь и попадают в папку только после сохранения в редакторе.</summary>
         public static string TempDir
@@ -647,6 +658,7 @@ namespace ShotTool
     {
         public event EventHandler Pressed;   // Fn+F12 / удержание F12
         public event EventHandler Tapped;    // короткий тап F12
+        public event Action EscapePressed;   // Esc (для закрытия списка)
 
         IntPtr handle = IntPtr.Zero;
         Native.HookProc proc;
@@ -671,6 +683,11 @@ namespace ShotTool
             if (nCode >= 0)
             {
                 Native.KBDLLHOOKSTRUCT k = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
+                if (k.vkCode == 0x1B && wParam.ToInt32() == Native.WM_KEYDOWN)
+                {
+                    Action esc = EscapePressed;
+                    if (esc != null) esc();
+                }
 
 
                 // --- Fn+F12 HONOR: скан-код 0x78, VK 0xFF ---
@@ -843,6 +860,7 @@ namespace ShotTool
     {
         public event Action<Point> LeftDown;
         public event Action LeftUp;
+        public event Action RightDown;
 
         IntPtr handle;
         Native.HookProc proc;
@@ -873,6 +891,11 @@ namespace ShotTool
                     {
                         Action u = LeftUp;
                         if (u != null) u();
+                    }
+                    else if (wParam == (IntPtr)Native.WM_RBUTTONDOWN)
+                    {
+                        Action r = RightDown;
+                        if (r != null) r();
                     }
                 }
             }
@@ -1278,6 +1301,277 @@ namespace ShotTool
             if (IsHandleCreated) ShowWindow(Handle, SW_HIDE);
         }
     }
+    /// <summary>Скруглённый прямоугольник для рамок и обрезки углов.</summary>
+    static class Rounded
+    {
+        public static GraphicsPath Rect(float x, float y, float w, float h, float r)
+        {
+            GraphicsPath path = new GraphicsPath();
+            float d = r * 2;
+            path.AddArc(x, y, d, d, 180, 90);
+            path.AddArc(x + w - d, y, d, d, 270, 90);
+            path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
+            path.AddArc(x, y + h - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+    /// <summary>Две колонки последних файлов: слева снимки, справа загрузки, с пустыми строками для симметрии.</summary>
+    sealed class DualListControl : Control
+    {
+        public List<string> LeftFiles = new List<string>();
+        public List<string> RightFiles = new List<string>();
+        public string LeftHeader = "Скриншоты";
+        public string RightHeader = "Загрузки";
+        public string LeftFolder = "";
+        public string RightFolder = "";
+        public Action<string> Hover;
+        public Action<string, bool> Open;
+        public Action<string> Copy;
+        public Action LeftHeaderClick;
+        public Action RightHeaderClick;
+
+        const int Rows = 10;
+        const int NumWidth = 44;
+        const int Gap = 0;
+        readonly Font font = SystemFonts.MenuFont;
+        readonly Font smallFont;
+        readonly Font headerFont;
+        readonly ToolTip tip = new ToolTip();
+        int rowH;
+        int headerH;
+        int colW;
+        int hoverIndex = -1;
+        int headerHover = -1;
+        int pressIndex = -1;
+        Point pressPoint;
+        bool dragging;
+        bool copied;
+        System.Threading.Timer holdTimer;
+
+        public DualListControl()
+        {
+            rowH = font.Height + 10;
+            headerH = font.Height + 12;
+            headerFont = new Font(font, FontStyle.Bold);
+            smallFont = new Font(font.FontFamily, Math.Max(6.5f, font.SizeInPoints - 2.5f), FontStyle.Regular);
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+            BackColor = SystemColors.Menu;
+            tip.InitialDelay = 400;
+            tip.ReshowDelay = 100;
+        }
+
+        public void Measure()
+        {
+            using (Graphics g = CreateGraphics())
+            {
+                int w = 200;
+                foreach (string f in LeftFiles) w = Math.Max(w, (int)g.MeasureString(Path.GetFileName(f), font).Width + NumWidth + 20);
+                foreach (string f in RightFiles) w = Math.Max(w, (int)g.MeasureString(Path.GetFileName(f), font).Width + NumWidth + 20);
+                colW = Math.Min(430, Math.Max(240, w));
+            }
+            Size = new Size(colW * 2 + Gap, headerH + Rows * rowH);
+        }
+
+        int HitTest(Point p)
+        {
+            if (p.Y < headerH) return -1;
+            int row = (p.Y - headerH) / rowH;
+            if (row < 0 || row >= Rows) return -1;
+            if (p.X < colW) return row;
+            if (p.X >= colW + Gap) return Rows + row;
+            return -1;
+        }
+
+        string PathAt(int idx)
+        {
+            if (idx < 0) return null;
+            if (idx < Rows)
+            {
+                int fi = Rows - 1 - idx;
+                return fi < LeftFiles.Count ? LeftFiles[fi] : null;
+            }
+            int j = idx - Rows;
+            int fj = Rows - 1 - j;
+            return fj < RightFiles.Count ? RightFiles[fj] : null;
+        }
+
+        /// <summary>Сколько времени назад появился файл: 05m, 12h, 03d, 02M, 01y.</summary>
+        static string AgeLabel(string path)
+        {
+            try
+            {
+                TimeSpan age = DateTime.Now - File.GetLastWriteTime(path);
+                if (age.TotalMilliseconds < 0) age = TimeSpan.Zero;
+                if (age.TotalMinutes < 60) return ((int)age.TotalMinutes).ToString("00") + "m";
+                if (age.TotalHours < 24) return ((int)age.TotalHours).ToString("00") + "h";
+                if (age.TotalDays < 30) return ((int)age.TotalDays).ToString("00") + "d";
+                if (age.TotalDays < 365) return ((int)(age.TotalDays / 30)).ToString("00") + "M";
+                return ((int)(age.TotalDays / 365)).ToString("00") + "y";
+            }
+            catch { return ""; }
+        }
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Graphics g = e.Graphics;
+            g.Clear(SystemColors.Menu);
+            DrawColumn(g, 0, LeftHeader, LeftFiles, 0, 0);
+            DrawColumn(g, colW + Gap, RightHeader, RightFiles, Rows, 1);
+
+            // Рамка окна по скруглённому контуру (совпадает со скруглением формы).
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (Pen border = new Pen(Color.FromArgb(255, 140, 40, 40), 3))
+            using (GraphicsPath round = Rounded.Rect(1.5f, 1.5f, Width - 3, Height - 3, 12))
+            {
+                g.DrawPath(border, round);
+            }
+
+            // Тонкий разделитель между колонками.
+            using (Brush sep = new SolidBrush(Color.FromArgb(190, 190, 190))) g.FillRectangle(sep, colW, 0, 2, Height);
+        }
+
+        void DrawColumn(Graphics g, int x, string header, List<string> files, int baseIndex, int headerIndex)
+        {
+            Rectangle headerRect = new Rectangle(x, 0, colW, headerH);
+            bool headHover = headerHover == headerIndex;
+            using (Brush hb = new SolidBrush(headHover ? Color.FromArgb(255, 214, 220, 236) : Color.FromArgb(232, 232, 232)))
+                g.FillRectangle(hb, headerRect);
+            TextRenderer.DrawText(g, header, headerFont, new Rectangle(x + 8, 0, colW - 12, headerH), SystemColors.MenuText,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+            using (Pen pen = new Pen(Color.FromArgb(210, 210, 210))) g.DrawLine(pen, x, headerH - 1, x + colW, headerH - 1);
+
+            for (int i = 0; i < Rows; i++)
+            {
+                Rectangle r = new Rectangle(x, headerH + i * rowH, colW, rowH);
+                int idx = baseIndex + i;
+                bool hover = idx == hoverIndex;
+                if (hover) using (Brush hb = new SolidBrush(SystemColors.Highlight)) g.FillRectangle(hb, r);
+                else if (i % 2 == 1) using (Brush hb = new SolidBrush(Color.FromArgb(247, 247, 247))) g.FillRectangle(hb, r);
+
+                Rectangle numRect = new Rectangle(x + 4, r.Top, NumWidth - 4, rowH);
+                using (Brush nb = new SolidBrush(hover ? SystemColors.Highlight : Color.FromArgb(238, 238, 238))) g.FillRectangle(nb, numRect);
+                int fileIndex = Rows - 1 - i;
+                string text = fileIndex < files.Count ? AgeLabel(files[fileIndex]) : "";
+                TextRenderer.DrawText(g, text, smallFont, numRect, hover ? SystemColors.HighlightText : SystemColors.GrayText,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+
+                if (fileIndex < files.Count)
+                {
+                    Rectangle textRect = new Rectangle(x + NumWidth + 6, r.Top, colW - NumWidth - 10, rowH);
+                    TextRenderer.DrawText(g, Path.GetFileName(files[fileIndex]), font, textRect,
+                        hover ? SystemColors.HighlightText : SystemColors.MenuText,
+                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                }
+            }
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            // Заголовки
+            int newHeader = -1;
+            if (e.Y < headerH)
+            {
+                if (e.X < colW) newHeader = 0;
+                else if (e.X >= colW + Gap) newHeader = 1;
+            }
+            if (newHeader != headerHover)
+            {
+                headerHover = newHeader;
+                Invalidate();
+                if (newHeader == 0) tip.Show("Открыть папку: " + LeftFolder, this, e.X + 14, e.Y + 14, 3000);
+                else if (newHeader == 1) tip.Show("Открыть папку: " + RightFolder, this, e.X + 14, e.Y + 14, 3000);
+                else tip.Hide(this);
+            }
+
+            int idx = HitTest(e.Location);
+            if (idx != hoverIndex)
+            {
+                hoverIndex = idx;
+                Invalidate();
+                if (Hover != null) Hover(PathAt(idx));
+            }
+
+            if (e.Button == MouseButtons.Left && !dragging && pressIndex >= 0 &&
+                (Math.Abs(e.X - pressPoint.X) > 4 || Math.Abs(e.Y - pressPoint.Y) > 4))
+            {
+                dragging = true;
+                StopHold();
+                if (Hover != null) Hover(null);
+                string path = PathAt(pressIndex);
+                if (path != null)
+                {
+                    try { DoDragDrop(new DataObject(DataFormats.FileDrop, new string[] { path }), DragDropEffects.Copy); }
+                    catch (Exception ex) { Log.Write("drag: " + ex.Message); }
+                }
+            }
+            base.OnMouseMove(e);
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                if (e.Y < headerH)
+                {
+                    if (e.X < colW) { if (LeftHeaderClick != null) LeftHeaderClick(); }
+                    else if (e.X >= colW + Gap) { if (RightHeaderClick != null) RightHeaderClick(); }
+                    return;
+                }
+
+                pressIndex = HitTest(e.Location);
+                pressPoint = e.Location;
+                dragging = false;
+                copied = false;
+                StopHold();
+
+                string path = PathAt(pressIndex);
+                if (path != null)
+                {
+                    holdTimer = new System.Threading.Timer(delegate
+                    {
+                        if (dragging) return;
+                        copied = true;
+                        if (Copy != null) Copy(path);
+                    }, null, 600, System.Threading.Timeout.Infinite);
+                }
+            }
+            base.OnMouseDown(e);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            StopHold();
+            if (e.Button == MouseButtons.Left && !dragging && !copied && hoverIndex >= 0)
+            {
+                string path = PathAt(hoverIndex);
+                if (path != null && Open != null) Open(path, hoverIndex < Rows);
+            }
+            pressIndex = -1;
+            dragging = false;
+            base.OnMouseUp(e);
+        }
+
+        void StopHold()
+        {
+            if (holdTimer != null)
+            {
+                holdTimer.Dispose();
+                holdTimer = null;
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                StopHold();
+                tip.Dispose();
+                headerFont.Dispose();
+                smallFont.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
     /// <summary>Приложение-трей: меню, иконка, установка хука и ожидание Проводника.</summary>
     class TrayApp : ApplicationContext
     {
@@ -1288,19 +1582,17 @@ namespace ShotTool
         Timer fgTimer;
         // Клики по иконке считаем от физического нажатия: System.Threading.Timer
         // не зависит от потока, в котором доставляется событие хука мыши.
-        System.Threading.Timer clickTimer;
         System.Threading.Timer holdTimer;
         MouseHook mouseHook;
         Form marshal;
         ContextMenuStrip menu;
+        readonly List<Form> openLists = new List<Form>();
         PreviewPopup preview;
         readonly object previewLock = new object();
         readonly Dictionary<string, Bitmap> previewCache = new Dictionary<string, Bitmap>();
         readonly Dictionary<string, DateTime> previewStamp = new Dictionary<string, DateTime>();
         volatile bool longPressFired;
         volatile bool pressInTray;
-        volatile bool dblPending;
-        int clickPending;
         IntPtr lastAppWindow = IntPtr.Zero;
 
         public TrayApp()
@@ -1333,6 +1625,8 @@ namespace ShotTool
             mouseHook = new MouseHook();
             mouseHook.LeftDown += delegate(Point pt) { OnPhysicalDown(pt); };
             mouseHook.LeftUp += delegate { OnPhysicalUp(); };
+            mouseHook.RightDown += delegate { if (marshal != null) marshal.BeginInvoke((Action)CloseRecentList); };
+            hook.EscapePressed += delegate { if (marshal != null) marshal.BeginInvoke((Action)CloseRecentList); };
             mouseHook.Install();
 
             preview = new PreviewPopup();
@@ -1446,6 +1740,7 @@ namespace ShotTool
             {
                 Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + file + "\"");
                 Editor.LastOpenedAt = DateTime.Now;
+                Editor.ActivateCropWhenEditorOpens();
                 Editor.LastTempName = Path.GetFileName(file);
                 Log.Write("editor opened");
             }
@@ -1488,19 +1783,20 @@ namespace ShotTool
         /// </summary>
         void OnPhysicalDown(Point pt)
         {
+            // Клик мимо открытого списка закрывает его.
+            if (openLists.Count > 0 && marshal != null)
+            {
+                bool inside = false;
+                foreach (Form l in openLists)
+                {
+                    if (l.Bounds.Contains(pt)) { inside = true; break; }
+                }
+                if (!inside) marshal.BeginInvoke((Action)CloseRecentList);
+            }
+
             pressInTray = IsOnTrayIcon(pt);
             if (!pressInTray) return;
             Log.Write("tray physical down");
-            // Двойной клик — только если таймер одиночного ещё не сработал.
-            if (System.Threading.Interlocked.Exchange(ref clickPending, 0) == 1)
-            {
-                if (clickTimer != null)
-                {
-                    clickTimer.Dispose();
-                    clickTimer = null;
-                }
-                dblPending = true;
-            }
             longPressFired = false;
             if (holdTimer != null)
             {
@@ -1529,29 +1825,16 @@ namespace ShotTool
                 holdTimer.Dispose();
                 holdTimer = null;
             }
-            Log.Write("tray physical up long=" + longPressFired + " dbl=" + dblPending);
+            Log.Write("tray physical up long=" + longPressFired);
             if (longPressFired)
             {
                 longPressFired = false;
-                dblPending = false;
                 return;
             }
-            if (dblPending)
-            {
-                dblPending = false;
-                ShotFullScreen();
-                return;
-            }
-            if (clickTimer != null) clickTimer.Dispose();
-            System.Threading.Interlocked.Exchange(ref clickPending, 1);
-            clickTimer = new System.Threading.Timer(delegate
-            {
-                // Если за это время не пришёл второй клик — это был одиночный.
-                if (System.Threading.Interlocked.Exchange(ref clickPending, 0) == 1) ShotWindow();
-            }, null, SystemInformation.DoubleClickTime + 60, System.Threading.Timeout.Infinite);
+
+            // Двойной клик больше не используется: список открывается сразу по отпусканию.
+            if (marshal != null) marshal.BeginInvoke((Action)ShowLists);
         }
-
-
         /// <summary>Точка внутри иконки трея (или, как запасной вариант, области уведомлений).</summary>
         bool IsOnTrayIcon(Point pt)
         {
@@ -1615,11 +1898,6 @@ namespace ShotTool
             }
             return false;
         }
-
-        /// <summary>
-        /// Удержание на иконке: если последним активным было окно браузера — снимаем
-        /// только область страницы, иначе открываем папку со снимками (как раньше).
-        /// </summary>
         void OnLongPress()
         {
             IntPtr target = lastAppWindow;
@@ -1740,6 +2018,130 @@ namespace ShotTool
             catch (Exception ex) { Log.Write("restart: " + ex.Message); }
             ExitThread();
         }
+        /// <summary>Список последних снимков по левому клику на иконке: только файлы.</summary>
+        /// <summary>Окно с двумя колонками по левому клику: слева скриншоты, справа загрузки.</summary>
+        void ShowLists()
+        {
+            List<string> shots = RecentFiles(ShareXInfo.ShotsDir, 10);
+            List<string> downloads = RecentFiles(ShareXInfo.DownloadsDir, 10);
+
+            DualListControl control = new DualListControl();
+            control.LeftFiles = shots;
+            control.LeftFolder = ShareXInfo.ShotsDir;
+            control.RightFolder = ShareXInfo.DownloadsDir;
+            control.RightFiles = downloads;
+            control.Hover = delegate(string path)
+            {
+                if (path != null) ShowPreview(null, path);
+                else HidePreview();
+            };
+            control.Copy = delegate(string path) { CopyFileToClipboard(path); };
+            control.Open = delegate(string path, bool fromLeft)
+            {
+                try
+                {
+                    string ext = Path.GetExtension(path).ToLowerInvariant();
+                    bool image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" || ext == ".bmp";
+                    if (fromLeft && image) Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + path + "\"");
+                    else Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                }
+                catch (Exception ex) { Log.Write("open file: " + ex.Message); }
+            };
+            control.LeftHeaderClick = delegate { OpenFolderSelectNewest(ShareXInfo.ShotsDir); };
+            control.RightHeaderClick = delegate { OpenFolderSelectNewest(ShareXInfo.DownloadsDir); };
+            control.Measure();
+            Size target = control.Size;   // фиксируем до Dock=Fill
+
+            // Безрамочное окно ровно по размеру контрола — без белых полей меню.
+            Form host = new Form();
+            host.FormBorderStyle = FormBorderStyle.None;
+            host.StartPosition = FormStartPosition.Manual;
+            host.ShowInTaskbar = false;
+            host.TopMost = true;
+            host.BackColor = SystemColors.Menu;
+            host.Padding = Padding.Empty;
+            host.AutoScaleMode = AutoScaleMode.None;
+            control.Dock = DockStyle.Fill;
+            host.Controls.Add(control);
+            host.ClientSize = target;
+            try
+            {
+                IntPtr rgn = Native.CreateRoundRectRgn(0, 0, host.Width + 1, host.Height + 1, 14, 14);
+                host.Region = Region.FromHrgn(rgn);
+            }
+            catch { }
+
+            openLists.Clear();
+            openLists.Add(host);
+
+            List<string> all = new List<string>(shots);
+            foreach (string f in downloads) if (!all.Contains(f)) all.Add(f);
+            PrunePreviewCache(all);
+            foreach (string file in all)
+            {
+                string path = file;
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate { PreloadPreview(path); });
+            }
+
+            Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+            int anchorX = Cursor.Position.X;
+            int anchorY = Cursor.Position.Y;
+            Native.RECT icon;
+            if (TryGetTrayIconRect(out icon))
+            {
+                anchorX = (icon.Left + icon.Right) / 2;
+                anchorY = icon.Top;
+            }
+
+            int posX = anchorX - control.Width / 2;
+            int posY = anchorY - control.Height - 10;
+            if (posX < wa.Left) posX = wa.Left;
+            if (posY < wa.Top) posY = wa.Top;
+            if (posX + control.Width > wa.Right) posX = wa.Right - control.Width;
+
+            host.Location = new Point(posX, posY);
+            host.Show();
+        }
+        /// <summary>Открывает папку в Проводнике и выделяет самый свежий файл.</summary>
+        void OpenFolderSelectNewest(string folder)
+        {
+            try
+            {
+                string newest = null;
+                DateTime newestTime = DateTime.MinValue;
+                if (Directory.Exists(folder))
+                {
+                    foreach (string f in Directory.GetFiles(folder))
+                    {
+                        string ext = Path.GetExtension(f).ToLowerInvariant();
+                        if (ext != ".png" && ext != ".jpg" && ext != ".jpeg" && ext != ".webp" && ext != ".gif" && ext != ".bmp" && ext != ".webm") continue;
+
+                        DateTime ft = File.GetLastWriteTime(f);
+                        if (ft > newestTime)
+                        {
+                            newestTime = ft;
+                            newest = f;
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(newest))
+                    Process.Start("explorer.exe", "/select,\"" + newest + "\"");
+                else
+                    Process.Start("explorer.exe", "\"" + folder + "\"");
+            }
+            catch (Exception ex) { Log.Write("open folder: " + ex.Message); }
+        }
+        /// <summary>Закрывает список последних снимков (по клику вне меню).</summary>
+        void CloseRecentList()
+        {
+            foreach (Form list in openLists.ToArray())
+            {
+                try { list.Close(); } catch { }
+            }
+            openLists.Clear();
+            HidePreview();
+        }
         /// <summary>Собирает меню заново: пять последних снимков идут отдельной секцией.</summary>
         void RebuildMenu()
         {
@@ -1749,30 +2151,8 @@ namespace ShotTool
             menu.Items.Add("Снимок окна (Win+M)", null, delegate { ShotWindow(); });
             menu.Items.Add(new ToolStripSeparator());
 
-            List<string> files = RecentFiles(5);
-            if (files.Count > 0)
-            {
-                ToolStripMenuItem header = new ToolStripMenuItem("Последние снимки") { Enabled = false };
-                menu.Items.Add(header);
-                foreach (string file in files) menu.Items.Add(MakeRecentItem(file));
-                menu.Items.Add(new ToolStripSeparator());
-            }
-
-            // Заранее масштабируем превью в фоне, чтобы по наведению показать сразу.
-            PrunePreviewCache(files);
-            foreach (string file in files)
-            {
-                string path = file;
-                System.Threading.ThreadPool.QueueUserWorkItem(delegate { PreloadPreview(path); });
-            }
-
             menu.Items.Add("Открыть в галерее Windows", null, delegate { Photos.OpenLast(); });
-            menu.Items.Add("Открыть в ShareX", null, delegate { ShareXEditor.OpenLast(); });
             menu.Items.Add("Открыть папку снимков", null, delegate { OpenShotsFolder(); });
-            menu.Items.Add("Открыть ShareX", null, delegate
-            {
-                try { Process.Start(ShareXInfo.Exe); } catch (Exception ex) { Log.Write("sharex start: " + ex.Message); }
-            });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Версия " + AppInfo.Version, null, delegate { OpenChangelog(); });
             menu.Items.Add(new ToolStripSeparator());
@@ -1780,27 +2160,55 @@ namespace ShotTool
             menu.Items.Add("Выход", null, delegate { ExitThread(); });
         }
 
-        /// <summary>Пункт меню для снимка: превью при наведении, перетаскивание, клик — открыть в редакторе.</summary>
-        ToolStripMenuItem MakeRecentItem(string path)
+        /// <summary>Пункт меню для снимка: превью, удержание — файл в буфер, перетаскивание, клик — открыть в редакторе.</summary>
+        ToolStripMenuItem MakeRecentItem(string path, int number, bool openInShareX)
         {
             ToolStripMenuItem item = new ToolStripMenuItem(Path.GetFileName(path));
             item.Tag = path;
+            item.Image = NumberImage(number);
+            item.ImageScaling = ToolStripItemImageScaling.None;
 
             item.MouseEnter += delegate { ShowPreview(item, path); };
 
             Point downPoint = Point.Empty;
             bool dragging = false;
+            bool heldCopy = false;
+            System.Threading.Timer holdTimer = null;
+
             item.MouseDown += delegate(object s, MouseEventArgs e)
             {
                 if (e.Button != MouseButtons.Left) return;
                 downPoint = e.Location;
                 dragging = false;
+                heldCopy = false;
+                if (holdTimer != null) holdTimer.Dispose();
+                holdTimer = new System.Threading.Timer(delegate
+                {
+                    if (dragging) return;
+                    heldCopy = true;
+                    CopyFileToClipboard(path);
+                }, null, 600, System.Threading.Timeout.Infinite);
             };
+
+            item.MouseUp += delegate
+            {
+                if (holdTimer != null)
+                {
+                    holdTimer.Dispose();
+                    holdTimer = null;
+                }
+            };
+
             item.MouseMove += delegate(object s, MouseEventArgs e)
             {
                 if (e.Button != MouseButtons.Left || dragging) return;
                 if (Math.Abs(e.X - downPoint.X) < 4 && Math.Abs(e.Y - downPoint.Y) < 4) return;
                 dragging = true;
+                if (holdTimer != null)
+                {
+                    holdTimer.Dispose();
+                    holdTimer = null;
+                }
                 HidePreview();
                 try
                 {
@@ -1812,18 +2220,70 @@ namespace ShotTool
 
             item.Click += delegate
             {
-                try { Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + path + "\""); } catch { }
+                if (heldCopy) { heldCopy = false; return; }
+                try
+                {
+                    string ext = Path.GetExtension(path).ToLowerInvariant();
+                    bool image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" || ext == ".bmp";
+                    if (openInShareX && image) Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + path + "\"");
+                    else Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                }
+                catch (Exception ex) { Log.Write("open file: " + ex.Message); }
             };
 
             return item;
         }
-        /// <summary>Пять самых свежих файлов из папки снимков.</summary>
-        static List<string> RecentFiles(int count)
+
+        /// <summary>Маленькая картинка с номером для левой полосы пункта меню.</summary>
+        static Image NumberImage(int number)
+        {
+            Bitmap bmp = new Bitmap(36, 36);
+            using (Graphics g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+                using (Font f = new Font("Segoe UI", 14f, FontStyle.Bold, GraphicsUnit.Pixel))
+                using (Brush b = new SolidBrush(Color.FromArgb(210, 210, 210)))
+                {
+                    string s = number.ToString();
+                    SizeF sz = g.MeasureString(s, f);
+                    g.DrawString(s, f, b, (36 - sz.Width) / 2, (36 - sz.Height) / 2);
+                }
+            }
+            return bmp;
+        }
+        /// <summary>Кладёт файл в буфер обмена (как Ctrl+C по файлу в Проводнике).</summary>
+        void CopyFileToClipboard(string path)
+        {
+            if (marshal == null) return;
+            marshal.BeginInvoke((Action)delegate
+            {
+                try
+                {
+                    StringCollection files = new StringCollection();
+                    files.Add(path);
+                    Clipboard.SetFileDropList(files);
+                    Log.Write("clipboard file: " + path);
+                    Notify("Файл в буфере: " + Path.GetFileName(path));
+                }
+                catch (Exception ex) { Log.Write("clipboard file: " + ex.Message); }
+            });
+        }
+        /// <summary>Самые свежие картинки и видео из папки.</summary>
+        static List<string> RecentFiles(string folder, int count)
         {
             List<string> list = new List<string>();
             try
             {
-                foreach (string f in Directory.GetFiles(ShareXInfo.ShotsDir, "*.png")) list.Add(f);
+                if (!Directory.Exists(folder)) return list;
+                string[] masks = { "*.png", "*.jpg", "*.jpeg", "*.webp", "*.gif", "*.bmp", "*.webm" };
+                foreach (string mask in masks)
+                {
+                    foreach (string f in Directory.GetFiles(folder, mask))
+                    {
+                        if (!list.Contains(f)) list.Add(f);
+                    }
+                }
                 list.Sort(delegate(string a, string b)
                 {
                     return File.GetLastWriteTime(b).CompareTo(File.GetLastWriteTime(a));
@@ -1859,6 +2319,7 @@ namespace ShotTool
         {
             try
             {
+                if (Path.GetExtension(path).ToLowerInvariant() == ".webm") return;
                 DateTime stamp;
                 try { stamp = File.GetLastWriteTimeUtc(path); } catch { return; }
 
@@ -1882,9 +2343,22 @@ namespace ShotTool
                     scaled = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
                     using (Graphics g = Graphics.FromImage(scaled))
                     {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
                         g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
                         g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
-                        g.DrawImage(img, 0, 0, w, h);
+
+                        int bw = Math.Max(5, w / 260);
+                        int radius = Math.Max(6, w / 120);
+                        using (GraphicsPath round = Rounded.Rect(bw / 2f, bw / 2f, w - bw, h - bw, radius))
+                        {
+                            g.SetClip(round);
+                            g.DrawImage(img, 0, 0, w, h);
+                            g.ResetClip();
+                            using (Pen pen = new Pen(Color.FromArgb(255, 140, 40, 40), bw))
+                            {
+                                g.DrawPath(pen, round);
+                            }
+                        }
                     }
                 }
 
@@ -1948,7 +2422,6 @@ namespace ShotTool
             try
             {
                 if (shellTimer != null) shellTimer.Stop();
-                if (clickTimer != null) clickTimer.Dispose();
                 if (holdTimer != null) holdTimer.Dispose();
                 if (fgTimer != null) fgTimer.Stop();
                 if (marshal != null) marshal.Dispose();
@@ -1982,7 +2455,12 @@ namespace ShotTool
                 if (ScreenCapture.TryCapture(out file, out error))
                 {
                     try { using (Image img = Image.FromFile(file)) Clipboard.SetImage(img); } catch { }
-                    try { Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + file + "\""); } catch { }
+                    try
+                    {
+                        Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + file + "\"");
+                        Editor.ActivateCropSync();
+                    }
+                    catch { }
                 }
                 else
                 {
@@ -2004,6 +2482,21 @@ namespace ShotTool
         }
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 
