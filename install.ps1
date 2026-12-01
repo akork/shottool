@@ -19,6 +19,9 @@ Get-Process ShotTool -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 600
 New-Item -ItemType Directory -Force $dstDir | Out-Null
 Copy-Item $Source $dst -Force
+# CHANGELOG рядом с exe: его открывает пункт меню «Версия …».
+$changelog = Join-Path $PSScriptRoot 'CHANGELOG.md'
+if (Test-Path $changelog) { Copy-Item $changelog (Join-Path $dstDir 'CHANGELOG.md') -Force }
 Write-Log "copied to $dst"
 
 # Скрипт для задачи перезапуска (без UAC).

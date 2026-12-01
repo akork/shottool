@@ -21,10 +21,12 @@
 // запущенных от администратора (например, VLC).
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
@@ -67,10 +69,80 @@ namespace ShotTool
         public static extern bool SetProcessDPIAware();
 
         [DllImport("user32.dll")]
+        public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+
+        [DllImport("user32.dll")]
         public static extern void keybd_event(byte vk, byte scan, uint flags, IntPtr extra);
 
         [DllImport("user32.dll")]
         public static extern short GetAsyncKeyState(int vKey);
+
+        [DllImport("user32.dll")]
+        public static extern short GetKeyState(int nVirtKey);
+
+        // Для перехвата физического нажатия по иконке трея (NotifyIcon отдаёт «отпускание» сразу).
+        public const int WH_MOUSE_LL = 14;
+        public const int WM_LBUTTONDOWN = 0x0201;
+        public const int WM_LBUTTONUP = 0x0202;
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct MSLLHOOKSTRUCT
+        {
+            public POINT pt;
+            public uint mouseData;
+            public uint flags;
+            public uint time;
+            public IntPtr dwExtraInfo;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct RECT
+        {
+            public int Left;
+            public int Top;
+            public int Right;
+            public int Bottom;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        public struct NOTIFYICONIDENTIFIER
+        {
+            public uint cbSize;
+            public IntPtr hWnd;
+            public uint uID;
+            public Guid guidItem;
+        }
+
+        [DllImport("shell32.dll")]
+        public static extern int Shell_NotifyIconGetRect(ref NOTIFYICONIDENTIFIER identifier, out RECT iconLocation);
+
+        [DllImport("user32.dll")]
+        public static extern IntPtr FindWindowEx(IntPtr hWndParent, IntPtr hWndChildAfter, string lpszClass, string lpszWindow);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        public static extern bool PrintWindow(IntPtr hwnd, IntPtr hdcBlt, uint nFlags);
+
+        [DllImport("user32.dll")]
+        public static extern bool GetClientRect(IntPtr hWnd, out RECT lpRect);
+
+        [DllImport("user32.dll")]
+        public static extern bool ClientToScreen(IntPtr hWnd, ref POINT lpPoint);
 
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
@@ -80,6 +152,12 @@ namespace ShotTool
 
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         public static extern int GetWindowText(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+
+        [DllImport("user32.dll", CharSet = CharSet.Auto)]
+        public static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+        [DllImport("user32.dll")]
+        public static extern bool IsWindow(IntPtr hWnd);
 
         [DllImport("user32.dll")]
         public static extern bool IsWindowVisible(IntPtr hWnd);
@@ -111,11 +189,37 @@ namespace ShotTool
         }
     }
 
-    /// <summary>Пути к ShareX и папке снимков.</summary>
+    /// <summary>Версия приложения: её подставляет сборка (AssemblyInformationalVersion в build.ps1).</summary>
+    static class AppInfo
+    {
+        public static string Version
+        {
+            get
+            {
+                try
+                {
+                    object[] attrs = Assembly.GetExecutingAssembly()
+                        .GetCustomAttributes(typeof(AssemblyInformationalVersionAttribute), false);
+                    if (attrs.Length > 0)
+                        return ((AssemblyInformationalVersionAttribute)attrs[0]).InformationalVersion;
+                }
+                catch { }
+                return "dev";
+            }
+        }
+    }
+
+    /// <summary>Пути к ShareX, папке снимков и временной папке до сохранения.</summary>
     static class ShareXInfo
     {
         public const string Exe = @"C:\Users\ak\scoop\apps\sharex\current\ShareX.exe";
         public const string ShotsDir = @"C:\Users\ak\ss-pc";
+
+        /// <summary>Снимки сначала лежат здесь и попадают в папку только после сохранения в редакторе.</summary>
+        public static string TempDir
+        {
+            get { return Path.Combine(Path.GetTempPath(), "ShotTool"); }
+        }
     }
 
     /// <summary>
@@ -178,11 +282,108 @@ namespace ShotTool
             Native.keybd_event(0xA2, 0x1D, Native.KEYUP, IntPtr.Zero);
             Log.Write("win+m window hotkey sent");
         }
+
+        /// <summary>Запущен ли ShareX (его горячие клавиши регистрирует сам процесс).</summary>
+        public static bool IsRunning()
+        {
+            return Process.GetProcessesByName("ShareX").Length > 0;
+        }
+
+        /// <summary>
+        /// Если ShareX не запущен — поднимаем его через Проводник (чтобы процесс остался
+        /// обычных прав, как при автозапуске) и ждём регистрации горячих клавиш.
+        /// </summary>
+        public static void EnsureRunning()
+        {
+            if (IsRunning()) return;
+            try
+            {
+                // Через explorer.exe, а не Process.Start: наш процесс запущен от админа,
+                // иначе ShareX тоже получил бы повышенные права.
+                Process.Start("explorer.exe", "\"" + ShareXInfo.Exe + "\"");
+            }
+            catch (Exception ex)
+            {
+                Log.Write("sharex start failed: " + ex.Message);
+                return;
+            }
+            DateTime end = DateTime.Now.AddSeconds(15);
+            while (DateTime.Now < end)
+            {
+                if (IsRunning())
+                {
+                    // ShareX регистрирует горячие клавиши не сразу: в логе видно,
+                    // что от появления процесса до HotkeyManager проходит ~2-3 секунды.
+                    System.Threading.Thread.Sleep(4000);
+                    Log.Write("sharex started");
+                    return;
+                }
+                System.Threading.Thread.Sleep(100);
+            }
+            Log.Write("sharex did not start");
+        }
+
+        /// <summary>Ждём, пока пользователь отпустит модификаторы (до 3 секунд).</summary>
+        public static void EnsureModifiersReleased()
+        {
+            DateTime end = DateTime.Now.AddMilliseconds(3000);
+            while (DateTime.Now < end)
+            {
+                bool any = (Native.GetAsyncKeyState(0x5B) & 0x8000) != 0
+                        || (Native.GetAsyncKeyState(0x11) & 0x8000) != 0
+                        || (Native.GetAsyncKeyState(0x12) & 0x8000) != 0
+                        || (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
+                if (!any) return;
+                System.Threading.Thread.Sleep(30);
+            }
+        }
     }
 
     /// <summary>Работа с окном редактора ShareX (определение, обрезка, отмена).</summary>
     static class Editor
     {
+        /// <summary>Когда редактор открыт нашей командой — для защиты от ложного жеста.</summary>
+        public static DateTime LastOpenedAt = DateTime.MinValue;
+
+        /// <summary>Имя файла, который мы открыли из временной папки (Enter = сохранить в папку снимков).</summary>
+        public static string LastTempName = "";
+
+        /// <summary>Редактор открыт из нашего временного файла (Enter сохранит снимок в папку).</summary>
+        public static bool IsTempEditor()
+        {
+            IntPtr h = Native.GetForegroundWindow();
+            if (h == IntPtr.Zero) return false;
+            StringBuilder sb = new StringBuilder(512);
+            Native.GetWindowText(h, sb, 512);
+            string title = sb.ToString();
+            int idx = title.LastIndexOf(" - ");
+            if (idx < 0) return false;
+            string name = title.Substring(idx + 3).Trim();
+            return name.Length > 0 && File.Exists(Path.Combine(ShareXInfo.TempDir, name));
+        }
+        /// <summary>Содержит ли заголовок редактора указанный текст.</summary>
+        public static bool IsTitleContaining(string s)
+        {
+            if (string.IsNullOrEmpty(s)) return false;
+            IntPtr h = Native.GetForegroundWindow();
+            if (h == IntPtr.Zero) return false;
+            StringBuilder sb = new StringBuilder(512);
+            Native.GetWindowText(h, sb, 512);
+            return sb.ToString().IndexOf(s, StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        /// <summary>Редактор открыт из файла (в заголовке имя с расширением) — сохраняем поверх.</summary>
+        public static bool IsFileBacked()
+        {
+            IntPtr h = Native.GetForegroundWindow();
+            if (h == IntPtr.Zero) return false;
+            StringBuilder sb = new StringBuilder(512);
+            Native.GetWindowText(h, sb, 512);
+            string t = sb.ToString().ToLowerInvariant();
+            return t.Contains(".png") || t.Contains(".jpg") || t.Contains(".jpeg")
+                || t.Contains(".bmp") || t.Contains(".gif");
+        }
+
         /// <summary>
         /// Редактор считается активным, если foreground-окно принадлежит ShareX
         /// и в его заголовке есть «Редактор»/«Editor». Заголовок у него вида
@@ -342,99 +543,100 @@ namespace ShotTool
     /// <summary>Открытие последнего снимка в штатных «Фотографиях» Windows в режиме правки.</summary>
     static class Photos
     {
-        /// <summary>
-        /// Берёт самый свежий PNG из папки снимков, открывает его через протокол
-        /// ms-photos:viewer?fileName=... и после появления окна Photos посылает
-        /// Ctrl+E — в «Фотографиях» это вход в режим редактирования.
-        /// </summary>
+        /// <summary>Открывает самый свежий снимок в штатной галерее Windows (без режима правки).</summary>
         public static void OpenLast()
         {
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
                 try
                 {
-                    string[] files = Directory.GetFiles(ShareXInfo.ShotsDir, "*.png");
-                    if (files.Length == 0)
-                    {
-                        Log.Write("photos: no screenshots");
-                        return;
-                    }
-                    // Сортируем по времени изменения, а не по имени.
-                    Array.Sort(files, delegate(string a, string b)
-                    {
-                        return File.GetLastWriteTime(a).CompareTo(File.GetLastWriteTime(b));
-                    });
-                    string file = files[files.Length - 1];
-                    string name = Path.GetFileName(file);
-
+                    string file = Newest();
+                    if (file == null) { Log.Write("photos: no screenshots"); return; }
                     Process.Start("ms-photos:viewer?fileName=" + Uri.EscapeDataString(file));
                     Log.Write("photos open: " + file);
-
-                    DateTime end = DateTime.Now.AddSeconds(15);
-                    while (DateTime.Now < end)
-                    {
-                        IntPtr h = FindWindow(name);
-                        if (h != IntPtr.Zero)
-                        {
-                            DateTime focusEnd = DateTime.Now.AddSeconds(3);
-                            while (DateTime.Now < focusEnd && Native.GetForegroundWindow() != h)
-                            {
-                                Native.SetForegroundWindow(h);
-                                System.Threading.Thread.Sleep(50);
-                            }
-                            System.Threading.Thread.Sleep(500);
-                            SendCtrlE();
-                            Log.Write("photos edit sent");
-                            return;
-                        }
-                        System.Threading.Thread.Sleep(200);
-                    }
-                    Log.Write("photos window not found");
                 }
-                catch (Exception ex)
-                {
-                    Log.Write("photos: " + ex.Message);
-                }
+                catch (Exception ex) { Log.Write("photos: " + ex.Message); }
             });
         }
 
-        static IntPtr FindWindow(string fileName)
+        /// <summary>Самый свежий файл в папке снимков.</summary>
+        public static string Newest()
         {
-            IntPtr found = IntPtr.Zero;
-            Native.EnumWindows(delegate(IntPtr h, IntPtr l)
+            string[] files = Directory.GetFiles(ShareXInfo.ShotsDir, "*.png");
+            if (files.Length == 0) return null;
+            Array.Sort(files, delegate(string a, string b)
             {
-                if (!Native.IsWindowVisible(h)) return true;
-                uint pid;
-                Native.GetWindowThreadProcessId(h, out pid);
-                if (pid == 0) return true;
-                string procName;
-                try { procName = Process.GetProcessById((int)pid).ProcessName; }
-                catch { return true; }
-                if (!string.Equals(procName, "Photos", StringComparison.OrdinalIgnoreCase)) return true;
-                StringBuilder sb = new StringBuilder(256);
-                Native.GetWindowText(h, sb, 256);
-                if (sb.ToString().IndexOf(fileName, StringComparison.OrdinalIgnoreCase) >= 0)
-                {
-                    found = h;
-                    return false;
-                }
-                return true;
-            }, IntPtr.Zero);
-            return found;
-        }
-
-        static void SendCtrlE()
-        {
-            Native.keybd_event(0xA2, 0x1D, 0, IntPtr.Zero);
-            System.Threading.Thread.Sleep(30);
-            Native.keybd_event(0x45, 0x12, 0, IntPtr.Zero);
-            System.Threading.Thread.Sleep(40);
-            Native.keybd_event(0x45, 0x12, Native.KEYUP, IntPtr.Zero);
-            System.Threading.Thread.Sleep(30);
-            Native.keybd_event(0xA2, 0x1D, Native.KEYUP, IntPtr.Zero);
+                return File.GetLastWriteTime(a).CompareTo(File.GetLastWriteTime(b));
+            });
+            return files[files.Length - 1];
         }
     }
 
+    /// <summary>Открытие последнего снимка в редакторе ShareX через временную копию.</summary>
+    static class ShareXEditor
+    {
+        public static void OpenLast()
+        {
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                try
+                {
+                    string file = Photos.Newest();
+                    if (file == null) { Log.Write("sharex editor: no screenshots"); return; }
+
+                    // Открываем временную копию: сохранение в редакторе (Enter) запишет
+                    // новую версию в папку снимков, оригинал останется, редактор закроется сразу.
+                    Directory.CreateDirectory(ShareXInfo.TempDir);
+                    string temp = Path.Combine(ShareXInfo.TempDir,
+                        "edit-" + DateTime.Now.ToString("HH-mm-ss") + "-" + Path.GetFileName(file));
+                    File.Copy(file, temp, true);
+
+                    Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + temp + "\"");
+                    Editor.LastOpenedAt = DateTime.Now;
+                    Editor.LastTempName = Path.GetFileName(temp);
+                    Log.Write("sharex editor open: " + temp);
+                }
+                catch (Exception ex) { Log.Write("sharex editor: " + ex.Message); }
+            });
+        }
+    }
+    /// <summary>Сброс залипших модификаторов (F12 теперь обрабатывает ShotTool).</summary>
+    static class ModKeys
+    {
+        public static List<string> ReleaseAll()
+        {
+            var released = new List<string>();
+            TryRelease(0xA0, "LShift", released);
+            TryRelease(0xA1, "RShift", released);
+            TryRelease(0xA2, "LCtrl", released);
+            TryRelease(0xA3, "RCtrl", released);
+            TryRelease(0xA4, "LAlt", released);
+            TryRelease(0xA5, "RAlt", released);
+            TryRelease(0x5B, "LWin", released);
+            TryRelease(0x5C, "RWin", released);
+            return released;
+        }
+
+        static void TryRelease(int vk, string name, List<string> released)
+        {
+            if ((Native.GetAsyncKeyState(vk) & 0x8000) != 0)
+            {
+                Native.keybd_event((byte)vk, 0, Native.KEYUP, IntPtr.Zero);
+                released.Add(name);
+            }
+        }
+
+        public static bool ReleaseCapsLock()
+        {
+            if ((Native.GetKeyState(0x14) & 1) != 0)
+            {
+                Native.keybd_event(0x14, 0x3A, 0, IntPtr.Zero);
+                Native.keybd_event(0x14, 0x3A, Native.KEYUP, IntPtr.Zero);
+                return true;
+            }
+            return false;
+        }
+    }
     /// <summary>
     /// Глобальный низкоуровневый хук клавиатуры. Через него ловятся:
     ///  0x78 (Fn+F12 HONOR), Win+M / Ctrl+Alt+M, F6/F7 от жестов тачпада
@@ -443,13 +645,16 @@ namespace ShotTool
     /// </summary>
     class HookManager : IDisposable
     {
-        public event EventHandler Pressed;   // Fn+F12
+        public event EventHandler Pressed;   // Fn+F12 / удержание F12
+        public event EventHandler Tapped;    // короткий тап F12
 
         IntPtr handle = IntPtr.Zero;
         Native.HookProc proc;
         DateTime lastDown = DateTime.MinValue;
         DateTime lastWinM = DateTime.MinValue;
         DateTime lastGesture = DateTime.MinValue;
+        volatile bool f12Held;
+        volatile bool f12Fired;
 
         public IntPtr Handle { get { return handle; } }
 
@@ -467,23 +672,50 @@ namespace ShotTool
             {
                 Native.KBDLLHOOKSTRUCT k = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
 
+
                 // --- Fn+F12 HONOR: скан-код 0x78, VK 0xFF ---
                 // Клавишу съедаем, чтобы HONOR ничего не запускал, и отдаём событие трею.
+                // Часть других Fn-клавиш приходит с тем же скан-кодом, но другим VK — их не трогаем.
                 if (k.scanCode == 0x78)
                 {
-                    if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastDown).TotalMilliseconds > 150)
-                    {
-                        lastDown = DateTime.Now;
-                        EventHandler h = Pressed;
-                        if (h != null)
-                        {
-                            try { h(this, EventArgs.Empty); }
-                            catch (Exception ex) { Log.Write("hook handler: " + ex.Message); }
-                        }
-                    }
-                    return (IntPtr)1;   // гасим и нажатие, и отпускание
+                    if (k.vkCode != 0xFF) return Native.CallNextHookEx(handle, nCode, wParam, lParam);
+
+                    // Fn-клавишу гасим: функции (яркость и т.п.) обрабатывает контроллер HONOR,
+                    // а не приложения. Своих действий на Fn у нас нет.
+                    return (IntPtr)1;
                 }
 
+                // --- F12: тап = сброс модификаторов, удержание ~0.9 с = снимок всего экрана ---
+                if (k.vkCode == 0x7B)
+                {
+                    if (wParam.ToInt32() == Native.WM_KEYDOWN && !f12Held)
+                    {
+                        f12Held = true;
+                        f12Fired = false;
+                        System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                        {
+                            System.Threading.Thread.Sleep(900);
+                            if (f12Held && !f12Fired)
+                            {
+                                f12Fired = true;
+                                Log.Write("f12 hold");
+                                EventHandler h = Pressed;
+                                if (h != null) h(this, EventArgs.Empty);
+                            }
+                        });
+                    }
+                    else if (wParam.ToInt32() == Native.WM_KEYUP)
+                    {
+                        f12Held = false;
+                        if (!f12Fired)
+                        {
+                            f12Fired = true;
+                            EventHandler t = Tapped;
+                            if (t != null) t(this, EventArgs.Empty);
+                        }
+                    }
+                    return (IntPtr)1;   // F12 больше никто не должен получать
+                }
                 // --- Win+M и Ctrl+Alt+M: снимок активного окна ---
                 // Условие: M, зажата Win (или Ctrl+Alt) и не зажаты прочие модификаторы.
                 if (k.vkCode == 0x4D)
@@ -498,9 +730,25 @@ namespace ShotTool
                         if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastWinM).TotalMilliseconds > 150)
                         {
                             lastWinM = DateTime.Now;
-                            if (winDown) ShareXKeys.SendWindowWinFast();
-                            else ShareXKeys.SendWindowFast();
-                            Editor.ActivateCropWhenEditorOpens();
+                            if (ShareXKeys.IsRunning())
+                            {
+                                // ShareX уже работает: шлём сочетание, пока физическая Win ещё зажата.
+                                if (winDown) ShareXKeys.SendWindowWinFast();
+                                else ShareXKeys.SendWindowFast();
+                                Editor.ActivateCropWhenEditorOpens();
+                            }
+                            else
+                            {
+                                // ShareX не запущен: поднимаем его в фоне, ждём отпускания
+                                // модификаторов и только потом шлём обычное сочетание.
+                                System.Threading.ThreadPool.QueueUserWorkItem(delegate
+                                {
+                                    ShareXKeys.EnsureRunning();
+                                    ShareXKeys.EnsureModifiersReleased();
+                                    ShareXKeys.Send(0x78);
+                                    Editor.ActivateCropWhenEditorOpens();
+                                });
+                            }
                         }
                         return (IntPtr)1;   // гасим M, чтобы Windows не свернула окно
                     }
@@ -527,6 +775,27 @@ namespace ShotTool
                                 Native.keybd_event(0xA4, 0x38, Native.KEYUP, IntPtr.Zero);
                                 Native.keybd_event(0xA0, 0x2A, Native.KEYUP, IntPtr.Zero);
                                 System.Threading.Thread.Sleep(30);
+
+                                // Снимок из временной папки: Enter (Continue) сохранит его в папку снимков.
+                                // Файл, открытый из папки (меню «Открыть в ShareX»), сохраняем поверх — Ctrl+S.
+                                if (sendKey == 0x0D && Editor.IsFileBacked() && !Editor.IsTempEditor())
+                                {
+                                    Native.keybd_event(0x11, 0x1D, 0, IntPtr.Zero);
+                                    System.Threading.Thread.Sleep(20);
+                                    Native.keybd_event(0x53, 0x1F, 0, IntPtr.Zero);
+                                    System.Threading.Thread.Sleep(40);
+                                    Native.keybd_event(0x53, 0x1F, Native.KEYUP, IntPtr.Zero);
+                                    Native.keybd_event(0x11, 0x1D, Native.KEYUP, IntPtr.Zero);
+                                    Log.Write("gesture -> ctrl+s (overwrite)");
+
+                                    // Файл сохранён — закрываем редактор, как это делает Enter.
+                                    System.Threading.Thread.Sleep(600);
+                                    Native.keybd_event(0x1B, 0x01, 0, IntPtr.Zero);
+                                    Native.keybd_event(0x1B, 0x01, Native.KEYUP, IntPtr.Zero);
+                                    Log.Write("editor closed");
+                                    return;
+                                }
+
                                 Native.keybd_event(sendKey, 0, 0, IntPtr.Zero);
                                 Native.keybd_event(sendKey, 0, Native.KEYUP, IntPtr.Zero);
                                 Log.Write("gesture -> key 0x" + sendKey.ToString("X2"));
@@ -566,6 +835,61 @@ namespace ShotTool
         }
     }
 
+    /// <summary>
+    /// Низкоуровневый хук мыши. Нужен потому, что NotifyIcon отдаёт MouseDown и MouseUp
+    /// почти одновременно (при нажатии), и удержание кнопки по его событиям не поймать.
+    /// </summary>
+    sealed class MouseHook : IDisposable
+    {
+        public event Action<Point> LeftDown;
+        public event Action LeftUp;
+
+        IntPtr handle;
+        Native.HookProc proc;
+
+        public IntPtr Handle { get { return handle; } }
+
+        public void Install()
+        {
+            if (handle != IntPtr.Zero) return;
+            proc = Callback;
+            handle = Native.SetWindowsHookEx(Native.WH_MOUSE_LL, proc, Native.GetModuleHandle(null), 0);
+            Log.Write("mouse hook install = " + handle.ToInt64() + " err=" + Marshal.GetLastWin32Error());
+        }
+
+        IntPtr Callback(int nCode, IntPtr wParam, IntPtr lParam)
+        {
+            try
+            {
+                if (nCode >= 0)
+                {
+                    if (wParam == (IntPtr)Native.WM_LBUTTONDOWN)
+                    {
+                        Native.MSLLHOOKSTRUCT s = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
+                        Action<Point> d = LeftDown;
+                        if (d != null) d(new Point(s.pt.X, s.pt.Y));
+                    }
+                    else if (wParam == (IntPtr)Native.WM_LBUTTONUP)
+                    {
+                        Action u = LeftUp;
+                        if (u != null) u();
+                    }
+                }
+            }
+            catch { }
+            return Native.CallNextHookEx(handle, nCode, wParam, lParam);
+        }
+
+        public void Dispose()
+        {
+            if (handle != IntPtr.Zero)
+            {
+                Native.UnhookWindowsHookEx(handle);
+                handle = IntPtr.Zero;
+            }
+        }
+    }
+
     /// <summary>Иконка трея рисуется программно: красный круг со стрелкой.</summary>
     static class Icons
     {
@@ -591,6 +915,369 @@ namespace ShotTool
         }
     }
 
+    /// <summary>Снимок всего экрана нашим процессом: без активации окон, меню и подсказки остаются в кадре.</summary>
+    static class ScreenCapture
+    {
+        public static bool TryCapture(out string file, out string error)
+        {
+            file = null;
+            error = null;
+            try
+            {
+                System.Drawing.Rectangle vs = System.Windows.Forms.SystemInformation.VirtualScreen;
+                if (vs.Width <= 0 || vs.Height <= 0) { error = "экран не определён"; return false; }
+
+                using (Bitmap bmp = new Bitmap(vs.Width, vs.Height))
+                {
+                    using (Graphics g = Graphics.FromImage(bmp))
+                        g.CopyFromScreen(vs.Left, vs.Top, 0, 0, new Size(vs.Width, vs.Height));
+
+                    Directory.CreateDirectory(ShareXInfo.TempDir);
+                    string stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
+                    string path = Path.Combine(ShareXInfo.TempDir, stamp + ".png");
+                    int n = 1;
+                    while (File.Exists(path))
+                    {
+                        path = Path.Combine(ShareXInfo.TempDir, stamp + "-" + n + ".png");
+                        n++;
+                    }
+                    bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                    file = path;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+    }
+    /// <summary>
+    /// Снимок окна по дескриптору: PrintWindow рисует содержимое окна даже под другими
+    /// окнами, поэтому таскбар в кадр не попадает и переключать фокус не нужно.
+    /// Берём клиентскую область — как ShareX с CaptureClientArea.
+    /// </summary>
+    static class WindowCapture
+    {
+        public static bool TryCapture(IntPtr hwnd, out string file, out string error)
+        {
+            file = null;
+            error = null;
+            try
+            {
+                if (Native.IsIconic(hwnd))
+                {
+                    Native.ShowWindow(hwnd, 9);      // SW_RESTORE
+                    System.Threading.Thread.Sleep(250);
+                }
+
+                Native.RECT cr;
+                Native.GetClientRect(hwnd, out cr);
+                Native.POINT pt;
+                pt.X = 0;
+                pt.Y = 0;
+                Native.ClientToScreen(hwnd, ref pt);
+
+                int cw = cr.Right - cr.Left;
+                int ch = cr.Bottom - cr.Top;
+                if (cw < 50 || ch < 50) { error = "слишком маленькая клиентская область"; return false; }
+
+                using (Bitmap bmp = new Bitmap(cw, ch))
+                {
+                    bool printed;
+                    using (Graphics g = Graphics.FromImage(bmp))
+                    {
+                        IntPtr hdc = g.GetHdc();
+                        printed = Native.PrintWindow(hwnd, hdc, 2);   // PW_RENDERFULLCONTENT
+                        g.ReleaseHdc(hdc);
+                    }
+                    Log.Write("window capture: printwindow=" + printed + " " + cw + "x" + ch);
+
+                    // Некоторые окна с GPU-рендерингом PrintWindow отдают пустое — тогда снимаем с экрана.
+                    if (!printed)
+                    {
+                        using (Graphics g = Graphics.FromImage(bmp))
+                            g.CopyFromScreen(pt.X, pt.Y, 0, 0, new Size(cw, ch));
+                    }
+
+                    Directory.CreateDirectory(ShareXInfo.TempDir);
+                    string stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
+                    string path = Path.Combine(ShareXInfo.TempDir, stamp + ".png");
+                    int n = 1;
+                    while (File.Exists(path))
+                    {
+                        path = Path.Combine(ShareXInfo.TempDir, stamp + "-" + n + ".png");
+                        n++;
+                    }
+                    bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                    file = path;
+                }
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+    }
+    /// <summary>
+    /// Снимок только области страницы браузера (без панелей и адресной строки).
+    /// Прямоугольник берём у документа через UI Automation; у Zen сверху дополнительно
+    /// лежит панель zen-appcontent-navbar-container, её низ и считаем началом страницы.
+    /// </summary>
+    static class PageCapture
+    {
+        public static bool TryCapture(IntPtr hwnd, out string file, out string error)
+        {
+            file = null;
+            error = null;
+            try
+            {
+                System.Windows.Automation.AutomationElement root =
+                    System.Windows.Automation.AutomationElement.FromHandle(hwnd);
+                if (root == null) { error = "UIA не видит окно"; return false; }
+
+                System.Windows.Rect? page = FindPage(root);
+                if (page == null) { error = "не найдена область страницы"; return false; }
+
+                System.Windows.Rect r = page.Value;
+                int x = (int)Math.Round(r.X);
+                int y = (int)Math.Round(r.Y);
+                int w = (int)Math.Round(r.Width);
+                int h = (int)Math.Round(r.Height);
+                if (w < 100 || h < 100) { error = "слишком маленькая область"; return false; }
+
+                Directory.CreateDirectory(ShareXInfo.TempDir);
+                // Имя как у ShareX: дата-время, чтобы файлы сортировались по времени.
+                string stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
+                string path = Path.Combine(ShareXInfo.TempDir, stamp + ".png");
+                int n = 1;
+                while (File.Exists(path))
+                {
+                    path = Path.Combine(ShareXInfo.TempDir, stamp + "-" + n + ".png");
+                    n++;
+                }
+                using (Bitmap bmp = new Bitmap(w, h))
+                {
+                    using (Graphics g = Graphics.FromImage(bmp))
+                        g.CopyFromScreen(x, y, 0, 0, new Size(w, h));
+                    bmp.Save(path, System.Drawing.Imaging.ImageFormat.Png);
+                }
+                file = path;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        static System.Windows.Rect? FindPage(System.Windows.Automation.AutomationElement root)
+        {
+            var condition = new System.Windows.Automation.PropertyCondition(
+                System.Windows.Automation.AutomationElement.ControlTypeProperty,
+                System.Windows.Automation.ControlType.Document);
+            var docEl = root.FindFirst(System.Windows.Automation.TreeScope.Descendants, condition);
+            if (docEl == null) return null;
+            System.Windows.Rect doc = docEl.Current.BoundingRectangle;
+            if (doc.Width < 100 || doc.Height < 100) return null;
+            if (doc.Left < 0 || doc.Top < 0) return null;
+
+            // Ничего не отрезаем: прямоугольник документа уже равен области страницы
+            // (боковая панель Zen слева в него не входит, сверху страница начинается с 16 px).
+            return doc;
+        }
+
+    }
+
+    /// <summary>Слоистое окно-превью: картинка кладётся в DIB-секцию и композитится DWM целиком.</summary>
+    sealed class PreviewPopup : Form
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct POINT
+        {
+            public int X;
+            public int Y;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct SIZE
+        {
+            public int cx;
+            public int cy;
+        }
+
+        [StructLayout(LayoutKind.Sequential, Pack = 1)]
+        struct BLENDFUNCTION
+        {
+            public byte BlendOp;
+            public byte BlendFlags;
+            public byte SourceConstantAlpha;
+            public byte AlphaFormat;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct BITMAPINFOHEADER
+        {
+            public uint biSize;
+            public int biWidth;
+            public int biHeight;
+            public ushort biPlanes;
+            public ushort biBitCount;
+            public uint biCompression;
+            public uint biSizeImage;
+            public int biXPelsPerMeter;
+            public int biYPelsPerMeter;
+            public uint biClrUsed;
+            public uint biClrImportant;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct BITMAPINFO
+        {
+            public BITMAPINFOHEADER bmiHeader;
+            public uint bmiColors;
+        }
+
+        [DllImport("user32.dll")]
+        static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+
+        [DllImport("user32.dll")]
+        static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+        [DllImport("user32.dll")]
+        static extern IntPtr GetDC(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        static extern int ReleaseDC(IntPtr hWnd, IntPtr hDC);
+
+        [DllImport("user32.dll")]
+        static extern bool UpdateLayeredWindow(IntPtr hwnd, IntPtr hdcDst, ref POINT pptDst, ref SIZE psize,
+            IntPtr hdcSrc, ref POINT pptSrc, int crKey, ref BLENDFUNCTION pblend, int dwFlags);
+
+        [DllImport("gdi32.dll")]
+        static extern IntPtr CreateCompatibleDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        static extern bool DeleteDC(IntPtr hdc);
+
+        [DllImport("gdi32.dll")]
+        static extern IntPtr SelectObject(IntPtr hdc, IntPtr h);
+
+        [DllImport("gdi32.dll")]
+        static extern bool DeleteObject(IntPtr hObject);
+
+        [DllImport("gdi32.dll")]
+        static extern IntPtr CreateDIBSection(IntPtr hdc, ref BITMAPINFO pbmi, uint usage, out IntPtr ppvBits, IntPtr hSection, uint offset);
+
+        [DllImport("kernel32.dll", EntryPoint = "RtlMoveMemory")]
+        static extern void CopyMemory(IntPtr dest, IntPtr src, UIntPtr count);
+
+        const int SW_SHOWNOACTIVATE = 4;
+        static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        const uint SWP_NOACTIVATE = 0x0010;
+        const uint SWP_SHOWWINDOW = 0x0040;
+        const int SW_HIDE = 0;
+        const int ULW_ALPHA = 2;
+        const byte AC_SRC_OVER = 0;
+        const byte AC_SRC_ALPHA = 1;
+
+        public PreviewPopup()
+        {
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            FormBorderStyle = FormBorderStyle.None;
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams cp = base.CreateParams;
+                cp.ExStyle |= 0x00080000;   // WS_EX_LAYERED
+                cp.ExStyle |= 0x08000000;   // WS_EX_NOACTIVATE
+                cp.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW
+                return cp;
+            }
+        }
+
+        public void ShowBitmap(Bitmap bmp)
+        {
+            IntPtr hDib = IntPtr.Zero;
+            IntPtr hdcMem = IntPtr.Zero;
+            IntPtr hdcScreen = IntPtr.Zero;
+            System.Drawing.Imaging.BitmapData data = null;
+            try
+            {
+                data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height),
+                    System.Drawing.Imaging.ImageLockMode.ReadOnly,
+                    System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+
+                BITMAPINFO bmi = new BITMAPINFO();
+                bmi.bmiHeader.biSize = (uint)Marshal.SizeOf(typeof(BITMAPINFOHEADER));
+                bmi.bmiHeader.biWidth = bmp.Width;
+                bmi.bmiHeader.biHeight = -bmp.Height;
+                bmi.bmiHeader.biPlanes = 1;
+                bmi.bmiHeader.biBitCount = 32;
+                bmi.bmiHeader.biCompression = 0;
+
+                IntPtr bits;
+                hDib = CreateDIBSection(IntPtr.Zero, ref bmi, 0, out bits, IntPtr.Zero, 0);
+                if (hDib == IntPtr.Zero) { Log.Write("preview: CreateDIBSection failed"); return; }
+
+                int bytes = Math.Abs(data.Stride) * bmp.Height;
+                CopyMemory(bits, data.Scan0, (UIntPtr)(uint)bytes);
+
+                hdcScreen = GetDC(IntPtr.Zero);
+                hdcMem = CreateCompatibleDC(hdcScreen);
+                IntPtr old = SelectObject(hdcMem, hDib);
+
+                Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
+                POINT ptDst;
+                ptDst.X = area.Left + (area.Width - bmp.Width) / 2;
+                ptDst.Y = area.Top + (int)(area.Height * 0.06);
+                SIZE size;
+                size.cx = bmp.Width;
+                size.cy = bmp.Height;
+                POINT ptSrc;
+                ptSrc.X = 0;
+                ptSrc.Y = 0;
+                BLENDFUNCTION blend;
+                blend.BlendOp = AC_SRC_OVER;
+                blend.BlendFlags = 0;
+                blend.SourceConstantAlpha = 255;
+                blend.AlphaFormat = AC_SRC_ALPHA;
+
+                bool ok = UpdateLayeredWindow(Handle, hdcScreen, ref ptDst, ref size, hdcMem, ref ptSrc, 0, ref blend, ULW_ALPHA);
+
+                SelectObject(hdcMem, old);
+                if (ok)
+                {
+                    SetWindowPos(Handle, HWND_TOPMOST, ptDst.X, ptDst.Y, size.cx, size.cy, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                    ShowWindow(Handle, SW_SHOWNOACTIVATE);
+                }
+                else Log.Write("preview: UpdateLayeredWindow failed");
+            }
+            catch (Exception ex) { Log.Write("preview: " + ex.Message); }
+            finally
+            {
+                if (data != null) bmp.UnlockBits(data);
+                if (hdcMem != IntPtr.Zero) DeleteDC(hdcMem);
+                if (hDib != IntPtr.Zero) DeleteObject(hDib);
+                if (hdcScreen != IntPtr.Zero) ReleaseDC(IntPtr.Zero, hdcScreen);
+            }
+        }
+
+        public void HideImage()
+        {
+            if (IsHandleCreated) ShowWindow(Handle, SW_HIDE);
+        }
+    }
     /// <summary>Приложение-трей: меню, иконка, установка хука и ожидание Проводника.</summary>
     class TrayApp : ApplicationContext
     {
@@ -598,49 +1285,63 @@ namespace ShotTool
         readonly HookManager hook;
         readonly Timer poll;
         Timer shellTimer;
+        Timer fgTimer;
+        // Клики по иконке считаем от физического нажатия: System.Threading.Timer
+        // не зависит от потока, в котором доставляется событие хука мыши.
+        System.Threading.Timer clickTimer;
+        System.Threading.Timer holdTimer;
+        MouseHook mouseHook;
+        Form marshal;
+        ContextMenuStrip menu;
+        PreviewPopup preview;
+        readonly object previewLock = new object();
+        readonly Dictionary<string, Bitmap> previewCache = new Dictionary<string, Bitmap>();
+        readonly Dictionary<string, DateTime> previewStamp = new Dictionary<string, DateTime>();
+        volatile bool longPressFired;
+        volatile bool pressInTray;
+        volatile bool dblPending;
+        int clickPending;
+        IntPtr lastAppWindow = IntPtr.Zero;
 
         public TrayApp()
         {
-            hook = new HookManager();
-            hook.Pressed += delegate
+            // Чистим старые временные снимки (старше суток).
+            try
             {
-                ShareXKeys.Send(0x79);              // Ctrl+Alt+Shift+F10 — весь экран
-                Editor.ActivateCropWhenEditorOpens();
-            };
+                Directory.CreateDirectory(ShareXInfo.TempDir);
+                foreach (string f in Directory.GetFiles(ShareXInfo.TempDir))
+                {
+                    if (File.GetLastWriteTime(f) < DateTime.Now.AddDays(-1)) File.Delete(f);
+                }
+            }
+            catch { }
+            hook = new HookManager();
+            hook.Pressed += delegate { ShotFullScreen(); };
+            hook.Tapped += delegate { TapReset(); };
             hook.Install();
 
             tray = new NotifyIcon();
             tray.Icon = Icons.Create();
-            tray.Text = "Скриншот: Fn+F12 — весь экран, Win+M — окно";
-            tray.DoubleClick += delegate
-            {
-                ShareXKeys.Send(0x79);
-                Editor.ActivateCropWhenEditorOpens();
-            };
+            tray.Text = "ЛКМ — окно, двойной — весь экран, удержание — папка";
 
-            ContextMenuStrip menu = new ContextMenuStrip();
-            menu.Items.Add("Снимок всего экрана (Fn+F12)", null, delegate
-            {
-                ShareXKeys.Send(0x79);
-                Editor.ActivateCropWhenEditorOpens();
-            });
-            menu.Items.Add("Снимок окна (Win+M)", null, delegate
-            {
-                ShareXKeys.Send(0x78);
-                Editor.ActivateCropWhenEditorOpens();
-            });
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Редактор последнего снимка (Фотографии)", null, delegate { Photos.OpenLast(); });
-            menu.Items.Add("Открыть папку снимков", null, delegate
-            {
-                try { Process.Start("explorer.exe", "\"" + ShareXInfo.ShotsDir + "\""); } catch { }
-            });
-            menu.Items.Add("Открыть ShareX", null, delegate
-            {
-                try { Process.Start(ShareXInfo.Exe); } catch (Exception ex) { Log.Write("sharex start: " + ex.Message); }
-            });
-            menu.Items.Add(new ToolStripSeparator());
-            menu.Items.Add("Выход", null, delegate { ExitThread(); });
+            // Клики по иконке обрабатываем сами: NotifyIcon отдаёт MouseDown/MouseUp
+            // почти одновременно, поэтому удержание по его событиям не поймать.
+            // Скрытая форма: через неё с таймера удержания попадаем в UI-поток
+            // (буфер обмена и уведомление требуют STA).
+            marshal = new Form();
+            IntPtr marshalHandle = marshal.Handle;
+            mouseHook = new MouseHook();
+            mouseHook.LeftDown += delegate(Point pt) { OnPhysicalDown(pt); };
+            mouseHook.LeftUp += delegate { OnPhysicalUp(); };
+            mouseHook.Install();
+
+            preview = new PreviewPopup();
+            IntPtr previewHandle = preview.Handle;   // создаём окно заранее
+
+            menu = new ContextMenuStrip();
+            menu.Opening += delegate { RebuildMenu(); };
+            menu.Closed += delegate { HidePreview(); };
+            RebuildMenu();
             tray.ContextMenuStrip = menu;
 
             // Раз в 40 мс проверяем, что хук жив (Windows может его снять при таймауте).
@@ -652,6 +1353,13 @@ namespace ShotTool
             };
             poll.Start();
 
+            // Запоминаем последнее «настоящее» окно: клик по трею делает активным таскбар,
+            // и без этого ShareX снимал бы панель задач вместо нужного окна.
+            fgTimer = new Timer();
+            fgTimer.Interval = 150;
+            fgTimer.Tick += delegate { TrackForeground(); };
+            fgTimer.Start();
+
             ShowTrayWhenShellReady();
             Log.Write("tray started");
         }
@@ -660,6 +1368,559 @@ namespace ShotTool
         /// При старте из задачи Планировщика Проводник может быть ещё не готов —
         /// ждём появления панели задач (Shell_TrayWnd), иначе иконка не создастся.
         /// </summary>
+        /// <summary>Снимок всего экрана: при необходимости поднимаем ShareX.</summary>
+        void ShotFullScreen()
+        {
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                string file, error;
+                if (ScreenCapture.TryCapture(out file, out error))
+                {
+                    if (marshal != null) marshal.BeginInvoke((Action)delegate { FinishCapture(file); });
+                    return;
+                }
+                Log.Write("screen capture failed: " + error);
+
+                // Запасной путь — через ShareX.
+                ShareXKeys.EnsureRunning();
+                ShareXKeys.Send(0x79);
+                Editor.ActivateCropWhenEditorOpens();
+            });
+        }
+
+        /// <summary>Короткий тап F12: отпускаем залипшие модификаторы и гасим CapsLock.</summary>
+        void TapReset()
+        {
+            List<string> released = ModKeys.ReleaseAll();
+            bool caps = ModKeys.ReleaseCapsLock();
+
+            string msg;
+            if (released.Count == 0 && !caps) msg = "No modifiers or CapsLock held";
+            else
+            {
+                msg = released.Count > 0 ? "Released: " + string.Join(", ", released.ToArray()) : "";
+                if (caps) msg += (msg.Length > 0 ? " | " : "") + "CapsLock off";
+            }
+
+            Log.Write("f12 tap: " + msg);
+            if (marshal != null) marshal.BeginInvoke((Action)delegate { Notify(msg); });
+        }
+        /// <summary>Снимок окна, активного до клика по трею: без переключения фокуса и без таскбара.</summary>
+        void ShotWindow()
+        {
+            IntPtr target = lastAppWindow;
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate
+            {
+                if (target != IntPtr.Zero && Native.IsWindow(target))
+                {
+                    string file, error;
+                    if (WindowCapture.TryCapture(target, out file, out error))
+                    {
+                        if (marshal != null)
+                            marshal.BeginInvoke((Action)delegate { FinishCapture(file); });
+                        return;
+                    }
+                    Log.Write("window capture failed: " + error);
+                }
+
+                // Запасной путь — через ShareX ActiveWindow (если окно уже недоступно).
+                ShareXKeys.EnsureRunning();
+                ShareXKeys.EnsureModifiersReleased();
+                ShareXKeys.Send(0x78);              // Ctrl+Alt+Shift+F9
+                Editor.ActivateCropWhenEditorOpens();
+            });
+        }
+
+        /// <summary>Финал для наших снимков: буфер обмена и открытие в редакторе ShareX.</summary>
+        void FinishCapture(string file)
+        {
+            try
+            {
+                using (Image img = Image.FromFile(file)) Clipboard.SetImage(img);
+            }
+            catch (Exception ex) { Log.Write("clipboard: " + ex.Message); }
+
+            Log.Write("captured: " + file);
+
+            try
+            {
+                Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + file + "\"");
+                Editor.LastOpenedAt = DateTime.Now;
+                Editor.LastTempName = Path.GetFileName(file);
+                Log.Write("editor opened");
+            }
+            catch (Exception ex)
+            {
+                Log.Write("editor: " + ex.Message);
+                Notify("Снимок: " + Path.GetFileName(file));
+            }
+        }
+
+        /// <summary>Окно оболочки (таскбар, трей, рабочий стол) — его не запоминаем.</summary>
+        static bool IsShellWindow(IntPtr h)
+        {
+            StringBuilder sb = new StringBuilder(256);
+            Native.GetClassName(h, sb, 256);
+            string c = sb.ToString();
+            return c == "Shell_TrayWnd" || c == "Shell_SecondaryTrayWnd" || c == "TrayNotifyWnd"
+                || c == "NotifyIconOverflowWindow" || c == "Progman" || c == "WorkerW"
+                || c == "Windows.UI.Core.CoreWindow" || c == "MultitaskingViewFrame";
+        }
+
+        /// <summary>Запоминаем foreground-окно, если это обычное приложение, а не оболочка.</summary>
+        void TrackForeground()
+        {
+            IntPtr h = Native.GetForegroundWindow();
+            if (h == IntPtr.Zero || !Native.IsWindowVisible(h)) return;
+            if (IsShellWindow(h)) return;
+
+            uint pid;
+            Native.GetWindowThreadProcessId(h, out pid);
+            if (pid == 0) return;
+            if (pid == (uint)Process.GetCurrentProcess().Id) return;
+
+            lastAppWindow = h;
+        }
+
+        /// <summary>
+        /// Физическое нажатие левой кнопки. Если оно пришлось на нашу иконку —
+        /// запускаем таймер удержания и готовим распознавание двойного клика.
+        /// </summary>
+        void OnPhysicalDown(Point pt)
+        {
+            pressInTray = IsOnTrayIcon(pt);
+            if (!pressInTray) return;
+            Log.Write("tray physical down");
+            // Двойной клик — только если таймер одиночного ещё не сработал.
+            if (System.Threading.Interlocked.Exchange(ref clickPending, 0) == 1)
+            {
+                if (clickTimer != null)
+                {
+                    clickTimer.Dispose();
+                    clickTimer = null;
+                }
+                dblPending = true;
+            }
+            longPressFired = false;
+            if (holdTimer != null)
+            {
+                holdTimer.Dispose();
+                holdTimer = null;
+            }
+            holdTimer = new System.Threading.Timer(delegate
+            {
+                if (!pressInTray) return;
+                longPressFired = true;
+                Log.Write("tray hold fired");
+                OnLongPress();
+            }, null, 700, System.Threading.Timeout.Infinite);
+        }
+
+        /// <summary>
+        /// Физическое отпускание. Удержание — папка уже открыта; двойной клик — весь экран;
+        /// одиночный — снимок окна (с задержкой, чтобы успеть отличить двойной).
+        /// </summary>
+        void OnPhysicalUp()
+        {
+            if (!pressInTray) return;
+            pressInTray = false;
+            if (holdTimer != null)
+            {
+                holdTimer.Dispose();
+                holdTimer = null;
+            }
+            Log.Write("tray physical up long=" + longPressFired + " dbl=" + dblPending);
+            if (longPressFired)
+            {
+                longPressFired = false;
+                dblPending = false;
+                return;
+            }
+            if (dblPending)
+            {
+                dblPending = false;
+                ShotFullScreen();
+                return;
+            }
+            if (clickTimer != null) clickTimer.Dispose();
+            System.Threading.Interlocked.Exchange(ref clickPending, 1);
+            clickTimer = new System.Threading.Timer(delegate
+            {
+                // Если за это время не пришёл второй клик — это был одиночный.
+                if (System.Threading.Interlocked.Exchange(ref clickPending, 0) == 1) ShotWindow();
+            }, null, SystemInformation.DoubleClickTime + 60, System.Threading.Timeout.Infinite);
+        }
+
+
+        /// <summary>Точка внутри иконки трея (или, как запасной вариант, области уведомлений).</summary>
+        bool IsOnTrayIcon(Point pt)
+        {
+            Native.RECT r;
+            if (TryGetTrayIconRect(out r))
+                return pt.X >= r.Left && pt.X <= r.Right && pt.Y >= r.Top && pt.Y <= r.Bottom;
+            if (TryGetNotifyAreaRect(out r))
+                return pt.X >= r.Left && pt.X <= r.Right && pt.Y >= r.Top && pt.Y <= r.Bottom;
+            return false;
+        }
+
+        /// <summary>Прямоугольник нашей иконки через Shell_NotifyIconGetRect (поля NotifyIcon — приватные).</summary>
+        bool TryGetTrayIconRect(out Native.RECT rect)
+        {
+            rect = new Native.RECT();
+            try
+            {
+                object window = null;
+                uint id = 0;
+                foreach (FieldInfo f in typeof(NotifyIcon).GetFields(BindingFlags.NonPublic | BindingFlags.Instance))
+                {
+                    object v = f.GetValue(tray);
+                    if (v == null) continue;
+                    if (v.GetType().Name.IndexOf("NativeWindow", StringComparison.OrdinalIgnoreCase) >= 0) window = v;
+                    if (f.Name == "id" || f.Name == "_id") id = Convert.ToUInt32(v);
+                }
+                if (window == null) return false;
+                PropertyInfo hp = window.GetType().GetProperty("Handle");
+                if (hp == null) return false;
+                IntPtr hWnd = (IntPtr)hp.GetValue(window, null);
+                if (hWnd == IntPtr.Zero) return false;
+
+                Native.NOTIFYICONIDENTIFIER nid = new Native.NOTIFYICONIDENTIFIER();
+                nid.cbSize = (uint)Marshal.SizeOf(typeof(Native.NOTIFYICONIDENTIFIER));
+                nid.hWnd = hWnd;
+                nid.uID = id;
+                return Native.Shell_NotifyIconGetRect(ref nid, out rect) == 0;
+            }
+            catch { return false; }
+        }
+
+        /// <summary>Запасной вариант: прямоугольник области уведомлений на панели задач.</summary>
+        bool TryGetNotifyAreaRect(out Native.RECT rect)
+        {
+            rect = new Native.RECT();
+            IntPtr trayWnd = Native.FindWindow("Shell_TrayWnd", null);
+            if (trayWnd != IntPtr.Zero)
+            {
+                IntPtr notify = Native.FindWindowEx(trayWnd, IntPtr.Zero, "TrayNotifyWnd", null);
+                if (notify != IntPtr.Zero && Native.GetWindowRect(notify, out rect)) return true;
+            }
+            IntPtr overflow = Native.FindWindow("NotifyIconOverflowWindow", null);
+            if (overflow != IntPtr.Zero && Native.IsWindowVisible(overflow))
+            {
+                Native.RECT r;
+                if (Native.GetWindowRect(overflow, out r))
+                {
+                    rect = r;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// Удержание на иконке: если последним активным было окно браузера — снимаем
+        /// только область страницы, иначе открываем папку со снимками (как раньше).
+        /// </summary>
+        void OnLongPress()
+        {
+            IntPtr target = lastAppWindow;
+            string proc = null;
+            if (target != IntPtr.Zero && Native.IsWindow(target))
+            {
+                uint pid;
+                Native.GetWindowThreadProcessId(target, out pid);
+                try
+                {
+                    if (pid != 0) proc = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant();
+                }
+                catch { }
+            }
+
+            bool browser = proc == "zen" || proc == "firefox" || proc == "chrome" || proc == "msedge"
+                        || proc == "brave" || proc == "vivaldi" || proc == "opera";
+            if (!browser)
+            {
+                OpenShotsFolder();
+                return;
+            }
+
+            IntPtr hwnd = target;
+            if (marshal != null) marshal.BeginInvoke((Action)delegate { CapturePage(hwnd); });
+        }
+
+        /// <summary>Снимок области страницы в UI-потоке (буфер обмена) и уведомление.</summary>
+        void CapturePage(IntPtr hwnd)
+        {
+            try
+            {
+                if (Native.IsIconic(hwnd))
+                {
+                    Native.ShowWindow(hwnd, 9);          // SW_RESTORE
+                    Native.SetForegroundWindow(hwnd);
+                    System.Threading.Thread.Sleep(350);
+                }
+
+                string file, error;
+                if (!PageCapture.TryCapture(hwnd, out file, out error))
+                {
+                    Log.Write("page capture failed: " + error);
+                    Notify("Не удалось снять страницу: " + error);
+                    return;
+                }
+
+                FinishCapture(file);
+            }
+            catch (Exception ex)
+            {
+                Log.Write("page capture: " + ex.Message);
+                Notify("Ошибка снимка страницы: " + ex.Message);
+            }
+        }
+
+        void Notify(string text)
+        {
+            try { tray.ShowBalloonTip(2500, "ShotTool", text, ToolTipIcon.Info); } catch { }
+        }
+
+        void OpenShotsFolder()
+        {
+            try
+            {
+                // Открываем папку и сразу выделяем в ней самый свежий снимок.
+                string newest = null;
+                DateTime newestTime = DateTime.MinValue;
+                if (Directory.Exists(ShareXInfo.ShotsDir))
+                {
+                    foreach (string f in Directory.GetFiles(ShareXInfo.ShotsDir))
+                    {
+                        DateTime t = File.GetLastWriteTime(f);
+                        if (t > newestTime)
+                        {
+                            newestTime = t;
+                            newest = f;
+                        }
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(newest))
+                    Process.Start("explorer.exe", "/select,\"" + newest + "\"");
+                else
+                    Process.Start("explorer.exe", "\"" + ShareXInfo.ShotsDir + "\"");
+            }
+            catch (Exception ex) { Log.Write("open shots folder: " + ex.Message); }
+        }
+
+        /// <summary>Открывает локальный CHANGELOG.md (лежит рядом с exe) в приложении по умолчанию.</summary>
+        void OpenChangelog()
+        {
+            try
+            {
+                string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "CHANGELOG.md");
+                if (!File.Exists(path))
+                {
+                    MessageBox.Show("CHANGELOG.md не найден рядом с приложением.", "ShotTool");
+                    return;
+                }
+                Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+            }
+            catch (Exception ex)
+            {
+                Log.Write("changelog: " + ex.Message);
+                MessageBox.Show("Не удалось открыть CHANGELOG.md: " + ex.Message, "ShotTool");
+            }
+        }
+
+        /// <summary>Перезапуск приложения через задачу Планировщика RestartShotTool.</summary>
+        void RestartApp()
+        {
+            try
+            {
+                Process.Start("schtasks.exe", "/Run /TN \"RestartShotTool\"");
+                Log.Write("restart requested");
+            }
+            catch (Exception ex) { Log.Write("restart: " + ex.Message); }
+            ExitThread();
+        }
+        /// <summary>Собирает меню заново: пять последних снимков идут отдельной секцией.</summary>
+        void RebuildMenu()
+        {
+            menu.Items.Clear();
+
+            menu.Items.Add("Снимок всего экрана (Fn+F12)", null, delegate { ShotFullScreen(); });
+            menu.Items.Add("Снимок окна (Win+M)", null, delegate { ShotWindow(); });
+            menu.Items.Add(new ToolStripSeparator());
+
+            List<string> files = RecentFiles(5);
+            if (files.Count > 0)
+            {
+                ToolStripMenuItem header = new ToolStripMenuItem("Последние снимки") { Enabled = false };
+                menu.Items.Add(header);
+                foreach (string file in files) menu.Items.Add(MakeRecentItem(file));
+                menu.Items.Add(new ToolStripSeparator());
+            }
+
+            // Заранее масштабируем превью в фоне, чтобы по наведению показать сразу.
+            PrunePreviewCache(files);
+            foreach (string file in files)
+            {
+                string path = file;
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate { PreloadPreview(path); });
+            }
+
+            menu.Items.Add("Открыть в галерее Windows", null, delegate { Photos.OpenLast(); });
+            menu.Items.Add("Открыть в ShareX", null, delegate { ShareXEditor.OpenLast(); });
+            menu.Items.Add("Открыть папку снимков", null, delegate { OpenShotsFolder(); });
+            menu.Items.Add("Открыть ShareX", null, delegate
+            {
+                try { Process.Start(ShareXInfo.Exe); } catch (Exception ex) { Log.Write("sharex start: " + ex.Message); }
+            });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Версия " + AppInfo.Version, null, delegate { OpenChangelog(); });
+            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Перезапуск", null, delegate { RestartApp(); });
+            menu.Items.Add("Выход", null, delegate { ExitThread(); });
+        }
+
+        /// <summary>Пункт меню для снимка: превью при наведении, перетаскивание, клик — открыть в редакторе.</summary>
+        ToolStripMenuItem MakeRecentItem(string path)
+        {
+            ToolStripMenuItem item = new ToolStripMenuItem(Path.GetFileName(path));
+            item.Tag = path;
+
+            item.MouseEnter += delegate { ShowPreview(item, path); };
+
+            Point downPoint = Point.Empty;
+            bool dragging = false;
+            item.MouseDown += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                downPoint = e.Location;
+                dragging = false;
+            };
+            item.MouseMove += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left || dragging) return;
+                if (Math.Abs(e.X - downPoint.X) < 4 && Math.Abs(e.Y - downPoint.Y) < 4) return;
+                dragging = true;
+                HidePreview();
+                try
+                {
+                    DataObject data = new DataObject(DataFormats.FileDrop, new string[] { path });
+                    item.DoDragDrop(data, DragDropEffects.Copy);
+                }
+                catch (Exception ex) { Log.Write("drag: " + ex.Message); }
+            };
+
+            item.Click += delegate
+            {
+                try { Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + path + "\""); } catch { }
+            };
+
+            return item;
+        }
+        /// <summary>Пять самых свежих файлов из папки снимков.</summary>
+        static List<string> RecentFiles(int count)
+        {
+            List<string> list = new List<string>();
+            try
+            {
+                foreach (string f in Directory.GetFiles(ShareXInfo.ShotsDir, "*.png")) list.Add(f);
+                list.Sort(delegate(string a, string b)
+                {
+                    return File.GetLastWriteTime(b).CompareTo(File.GetLastWriteTime(a));
+                });
+            }
+            catch { }
+            if (list.Count > count) list.RemoveRange(count, list.Count - count);
+            return list;
+        }
+
+        void ShowPreview(ToolStripItem item, string path)
+        {
+            try
+            {
+                Bitmap bmp;
+                lock (previewLock) previewCache.TryGetValue(path, out bmp);
+                Log.Write("preview hover hit=" + (bmp != null));
+                if (bmp == null)
+                {
+                    PreloadPreview(path);
+                    lock (previewLock) previewCache.TryGetValue(path, out bmp);
+                }
+                if (bmp == null) return;
+
+                if (preview == null) preview = new PreviewPopup();
+                preview.ShowBitmap(bmp);
+            }
+            catch { }
+        }
+
+        /// <summary>Заранее масштабирует превью снимка и держит его в кэше.</summary>
+        void PreloadPreview(string path)
+        {
+            try
+            {
+                DateTime stamp;
+                try { stamp = File.GetLastWriteTimeUtc(path); } catch { return; }
+
+                lock (previewLock)
+                {
+                    DateTime known;
+                    if (previewCache.ContainsKey(path) && previewStamp.TryGetValue(path, out known) && known == stamp) return;
+                }
+                System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+
+                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+                int maxW = Math.Max(200, (int)(wa.Width * 0.66));
+                int maxH = Math.Max(150, (int)(wa.Height * 0.60));
+
+                Bitmap scaled;
+                using (Image img = Image.FromFile(path))
+                {
+                    double k = Math.Min((double)maxW / img.Width, (double)maxH / img.Height);
+                    int w = Math.Max(80, (int)(img.Width * k));
+                    int h = Math.Max(60, (int)(img.Height * k));
+                    scaled = new Bitmap(w, h, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                    using (Graphics g = Graphics.FromImage(scaled))
+                    {
+                        g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.Bilinear;
+                        g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                        g.DrawImage(img, 0, 0, w, h);
+                    }
+                }
+
+                lock (previewLock)
+                {
+                    if (previewCache.ContainsKey(path)) previewCache[path].Dispose();
+                    previewCache[path] = scaled;
+                    previewStamp[path] = stamp;
+                }
+                Log.Write("preload " + Path.GetFileName(path) + " " + sw.ElapsedMilliseconds + "ms" );
+            }
+            catch { }
+        }
+
+        /// <summary>Убирает из кэша снимки, которых больше нет в списке.</summary>
+        void PrunePreviewCache(List<string> keep)
+        {
+            lock (previewLock)
+            {
+                List<string> remove = new List<string>();
+                foreach (string key in previewCache.Keys)
+                {
+                    if (!keep.Contains(key)) remove.Add(key);
+                }
+                foreach (string key in remove)
+                {
+                    previewCache[key].Dispose();
+                    previewCache.Remove(key);
+                }
+            }
+        }
+
+        void HidePreview()
+        {
+            if (preview != null) preview.HideImage();
+        }
         void ShowTrayWhenShellReady()
         {
             if (Native.FindWindow("Shell_TrayWnd", null) != IntPtr.Zero)
@@ -687,8 +1948,19 @@ namespace ShotTool
             try
             {
                 if (shellTimer != null) shellTimer.Stop();
+                if (clickTimer != null) clickTimer.Dispose();
+                if (holdTimer != null) holdTimer.Dispose();
+                if (fgTimer != null) fgTimer.Stop();
+                if (marshal != null) marshal.Dispose();
+                if (preview != null) { preview.Dispose(); preview = null; }
+                lock (previewLock)
+                {
+                    foreach (Bitmap b in previewCache.Values) b.Dispose();
+                    previewCache.Clear();
+                }
                 poll.Stop();
                 hook.Dispose();
+                if (mouseHook != null) mouseHook.Dispose();
                 tray.Visible = false;
                 tray.Dispose();
             }
@@ -706,8 +1978,16 @@ namespace ShotTool
             // снимок всего экрана через ShareX и включение обрезки, без трея и хука.
             if (args.Length > 0 && string.Equals(args[0], "--fullshot", StringComparison.OrdinalIgnoreCase))
             {
-                ShareXKeys.Send(0x79);          // Ctrl+Alt+Shift+F10
-                Editor.ActivateCropSync();
+                string file, error;
+                if (ScreenCapture.TryCapture(out file, out error))
+                {
+                    try { using (Image img = Image.FromFile(file)) Clipboard.SetImage(img); } catch { }
+                    try { Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + file + "\""); } catch { }
+                }
+                else
+                {
+                    Log.Write("--fullshot failed: " + error);
+                }
                 return;
             }
 
@@ -715,6 +1995,7 @@ namespace ShotTool
             using (System.Threading.Mutex mutex = new System.Threading.Mutex(true, "Local\\ShotTool.Instance", out created))
             {
                 if (!created) return;              // один экземпляр на сеанс
+                try { Native.SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
                 Native.SetProcessDPIAware();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
@@ -723,3 +2004,57 @@ namespace ShotTool
         }
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
