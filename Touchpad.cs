@@ -26,7 +26,12 @@ sealed class TouchpadRaw : IDisposable
     /// <summary>Пальцев стало меньше двух — жест закончился.</summary>
     public event Action TwoFingerEnded;
 
+    /// <summary>Физическая кнопка точпада нажата (для tap-and-drag она НЕ нажата).</summary>
+    public bool ButtonDown { get { return lastButton; } }
+
     readonly string logPath;
+    int lastCount = -1;
+    bool lastButton;
     IntPtr hwnd;
     IntPtr preparsed;
     long lastX = -1;
@@ -109,6 +114,17 @@ sealed class TouchpadRaw : IDisposable
 
             uint count;
             HidP_GetUsageValue(0, 0x0D, 0, 0x54, out count, preparsed, report, (uint)reportSize);
+
+            // Состояние кнопки точпада (usage 0x09/0x01).
+            ushort[] buttons = new ushort[8];
+            uint buttonLen = 8;
+            bool button = HidP_GetUsages(0, 0x09, 0, buttons, ref buttonLen, preparsed, report, (uint)reportSize) == SUCCESS && buttonLen > 0;
+            if ((int)count != lastCount || button != lastButton)
+            {
+                lastCount = (int)count;
+                lastButton = button;
+                Log("count=" + count + " btn=" + (button ? 1 : 0));
+            }
 
             // Только ровно два пальца: три и больше — жесты Windows.
             if (count == 2)
@@ -234,6 +250,8 @@ sealed class TouchpadRaw : IDisposable
     static extern bool HidD_GetPreparsedData(IntPtr handle, out IntPtr preparsed);
     [DllImport("hid.dll")]
     static extern bool HidD_FreePreparsedData(IntPtr preparsed);
+    [DllImport("hid.dll")]
+    static extern int HidP_GetUsages(int reportType, ushort usagePage, ushort linkCollection, ushort[] list, ref uint length, IntPtr preparsed, byte[] report, uint reportLength);
     [DllImport("hid.dll")]
     static extern int HidP_GetUsageValue(int reportType, ushort usagePage, ushort linkCollection, ushort usage, out uint value, IntPtr preparsed, byte[] report, uint reportLength);
 }

@@ -1,33 +1,40 @@
 // Двухколоночный список последних файлов — самостоятельный модуль для иконки в трее.
 //
-// Модуль ничего не знает о ShotTool: наружу отдаются списки файлов, каталоги для заголовков
-// и обработчики событий. Его можно скопировать в другой проект вместе с этим файлом.
+// Модуль ничего не знает о ShotTool: наружу отдаются данные и обработчики, поэтому любое
+// действие можно заменить одной строкой в вызывающем коде. Файл можно скопировать
+// в другой проект вместе с этим файлом.
 //
-// Пример использования:
-//   DualListControl list = new DualListControl();
-//   list.LeftFiles  = new List<string> { @"C:\shots\a.png" };
-//   list.RightFiles = new List<string> { @"C:\Downloads\b.png" };
-//   list.RowCount   = 10;                 // строк в каждой колонке (по умолчанию 10)
-//   list.Hover = path => ShowPreview(path);      // наведение: путь или null
-//   list.Open  = (path, fromLeft) => OpenFile(path, fromLeft);
-//   list.Copy  = path => CopyFile(path);         // удержание левой кнопки
-//   list.Delete = path => DeleteFile(path);      // клик по корзине справа
-//   list.LeftHeaderClick  = () => OpenFolder(@"C:\shots");
-//   list.RightHeaderClick = () => OpenFolder(@"C:\Downloads");
-//   list.Measure();                        // рассчитывает и запоминает размер
-//   host.Controls.Add(list); host.ClientSize = list.Size; host.Show();
+// Данные:
+//   list.LeftFiles / list.RightFiles  — имена файлов (свежий — первым в списке, снизу);
+//   list.LeftHeader / list.RightHeader — подписи колонок;
+//   list.LeftFolder / list.RightFolder — пути для подсказок заголовков;
+//   list.RowCount                      — строк в колонке (по умолчанию 10);
+//   list.Selected                      — выбранные файлы (галочки);
+//   list.SetFiles(left, right)         — обновить с анимацией перестроения.
 //
-//   // обновить списки с анимацией (строки съезжают, новый файл въезжает сверху):
-//   list.SetFiles(newShots, newDownloads);
+// Обработчики (каждый необязателен; можно подставить любую функцию):
+//   Hover(path)             — наведение на строку (path = null, когда курсор ушёл);
+//   Open(path, fromLeft)    — одиночный клик по файлу;
+//   Copy(path)              — клик по файлу с удержанием (если Reveal не задан);
+//   Reveal(path)            — удержание с нажатой кнопкой точпада;
+//   TerminalReveal(path)    — tap-and-drag: удержание после быстрого тапа (кнопка не нажата);
+//   Delete(path)            — удаление одного файла;
+//   DeleteSelected()        — удержание корзины в шапке (0.5 с с прогрессом);
+//   SwipeDelete(path)       — свайп влево (по умолчанию Delete);
+//   SwipeCopy(path)         — свайп вправо (по умолчанию Copy);
+//   LeftHeaderClick() / RightHeaderClick() — клик по заголовку колонки;
+//   PadButtonDown()         — нажата ли физическая кнопка точпада (для различения
+//                             удержания и tap-and-drag);
+//   Trace(text)             — диагностические строки в лог.
 //
 // Поведение:
-//   * свежие файлы внизу, строки-пустышки выравнивают колонки;
-//   * наведение на строку подсвечивает её и вызывает Hover(path);
-//   * наведение на поле времени показывает квадратик выбора (цвет рамки), клик отмечает файл;
+//   * свежие файлы внизу, пустые строки выравнивают колонки;
+//   * наведение подсвечивает строку и зовёт Hover;
+//   * наведение на поле времени показывает квадратик выбора, клик отмечает файл;
+//   * клик — Open; удержание — Reveal; tap-and-drag — TerminalReveal;
 //   * перетаскивание отдаёт все выбранные файлы плюс тот, с которого начали;
-//   * удержание левой кнопки ~600 мс вызывает Copy(path);
-//   * корзина справа удаляет файл (Delete) и плавно перестраивает список.
-
+//   * свайп двумя пальцами двигает строку 1:1, с инерцией и сообщением на строке;
+//   * общая корзина в шапке удаляет выбранные (удержание 0.5 с).
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -97,6 +104,15 @@ namespace ShotTool
         /// <summary>Долгое нажатие на строке: открыть Проводник с выделением файла.</summary>
         public Action<string> Reveal;
 
+        /// <summary>Тап + быстрый второй тап с удержанием: терминал в папке и имя в буфер.</summary>
+        public Action<string> TerminalReveal;
+
+        /// <summary>Трассировка событий для лога (может быть null).</summary>
+        public Action<string> Trace;
+
+        /// <summary>Нажата ли физическая кнопка точпада (false = tap-and-drag).</summary>
+        public Func<bool> PadButtonDown;
+
         public Action LeftHeaderClick;
         public Action RightHeaderClick;
 
@@ -126,6 +142,8 @@ namespace ShotTool
         Point pressPoint;
         bool dragging;
         bool copied;
+        DateTime lastTapTime = DateTime.MinValue;
+        int lastTapRow = -1;
         System.Threading.Timer holdTimer;
 
         // Анимация перестроения: смещение каждой строки относительно её места.
@@ -699,7 +717,7 @@ namespace ShotTool
 
                 if (filePath != null)
                 {
-                    // Имя файла и корзина справа (со сдвигом при свайпе).
+                    // Имя файла (сдвигается при свайпе).
                     Rectangle textRect = new Rectangle(x + NumWidth + 6 + cs, r.Top, colW - NumWidth - 10, rowH);
                     TextRenderer.DrawText(g, Path.GetFileName(filePath), font, textRect,
                         hover ? SystemColors.HighlightText : SystemColors.MenuText,
@@ -866,6 +884,7 @@ namespace ShotTool
                 }
 
                 int idx = HitTest(e.Location);
+                if (Trace != null) Trace("down idx=" + idx + " hover=" + hoverIndex + " tapRow=" + lastTapRow + " dt=" + (DateTime.Now - lastTapTime).TotalMilliseconds.ToString("0"));
 
                 // Поле времени: переключить галочку выбора.
                 if (idx >= 0 && InNumCell(e.Location, idx) && PathAt(idx) != null)
@@ -888,11 +907,24 @@ namespace ShotTool
                 string path = PathAt(pressIndex);
                 if (path != null)
                 {
+                    // Было ли перед этим нажатием короткое нажатие по той же строке.
+                    bool chained = lastTapRow == pressIndex &&
+                                   (DateTime.Now - lastTapTime).TotalMilliseconds < 400;
+                    lastTapRow = -1;
+
                     holdTimer = new System.Threading.Timer(delegate
                     {
                         if (dragging) return;
                         copied = true;
-                        if (Reveal != null) Reveal(path);
+                        bool physical = PadButtonDown == null || PadButtonDown();
+                        if (Trace != null) Trace("hold idx=" + pressIndex + " chained=" + chained + " physical=" + physical + " path=" + Path.GetFileName(path));
+
+                        // tap-and-drag (палец без кнопки) — терминал; нажатая кнопка — Проводник.
+                        if (chained || !physical)
+                        {
+                            if (TerminalReveal != null) TerminalReveal(path);
+                        }
+                        else if (Reveal != null) Reveal(path);
                     }, null, 600, System.Threading.Timeout.Infinite);
                 }
             }
@@ -903,16 +935,40 @@ namespace ShotTool
         {
             StopTrashHold();
             StopHold();
+            if (Trace != null) Trace("up btn=" + e.Button + " hover=" + hoverIndex + " press=" + pressIndex + " copied=" + copied + " drag=" + dragging);
+
+            // Правый клик (два пальца на точпаде) — терминал в папке файла и имя в буфер.
+            if (e.Button == MouseButtons.Right && hoverIndex >= 0)
+            {
+                string rightPath = PathAt(hoverIndex);
+                if (rightPath != null && TerminalReveal != null)
+                {
+                    if (Trace != null) Trace("terminal by right click idx=" + hoverIndex);
+                    TerminalReveal(rightPath);
+                    return;
+                }
+            }
             if (pressedCheckbox)
             {
                 pressedCheckbox = false;
                 base.OnMouseUp(e);
                 return;
             }
-            if (e.Button == MouseButtons.Left && !dragging && !copied && hoverIndex >= 0)
+            if (e.Button == MouseButtons.Left)
             {
-                string path = PathAt(hoverIndex);
-                if (path != null && Open != null) Open(path, hoverIndex < RowCount);
+                // Короткий тап запоминаем всегда — даже если открытие не сработало.
+                int row = hoverIndex >= 0 ? hoverIndex : pressIndex;
+                if (row >= 0 && !dragging && !copied)
+                {
+                    lastTapTime = DateTime.Now;
+                    lastTapRow = row;
+                }
+
+                if (!dragging && !copied && hoverIndex >= 0)
+                {
+                    string path = PathAt(hoverIndex);
+                    if (path != null && Open != null) Open(path, hoverIndex < RowCount);
+                }
             }
             pressIndex = -1;
             dragging = false;
@@ -943,27 +999,6 @@ namespace ShotTool
                 smallFont.Dispose();
             }
             base.Dispose(disposing);
-        }
-    }
-}
-
-namespace ShotTool
-{
-    /// <summary>Окно-хост списка: передаёт горизонтальное колесо (два пальца) в DualListControl.</summary>
-    sealed class ListHostForm : Form
-    {
-        public Action<int> HorizontalWheel;
-
-        protected override void WndProc(ref Message m)
-        {
-            const int WM_MOUSEHWHEEL = 0x020E;
-            if (m.Msg == WM_MOUSEHWHEEL && HorizontalWheel != null)
-            {
-                int delta = (short)((m.WParam.ToInt64() >> 16) & 0xFFFF);
-                HorizontalWheel(delta);
-                return;
-            }
-            base.WndProc(ref m);
         }
     }
 }

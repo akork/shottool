@@ -173,6 +173,12 @@ namespace ShotTool
 
         [DllImport("user32.dll")]
         public static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("user32.dll")]
+        public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+        [DllImport("kernel32.dll")]
+        public static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")]
+        public static extern IntPtr SetFocus(IntPtr hWnd);
 
         [DllImport("user32.dll", CharSet = CharSet.Auto)]
         public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
@@ -474,19 +480,38 @@ namespace ShotTool
         }
 
         /// <summary>Ищет видимое окно редактора ShareX среди всех окон процесса ShareX.</summary>
+        /// <summary>Принудительно выводит окно на передний план (в обход блокировки фокуса).</summary>
+        public static void ForceForeground(IntPtr hwnd)
+        {
+            try
+            {
+                uint pid;
+                uint targetThread = Native.GetWindowThreadProcessId(hwnd, out pid);
+                uint ourThread = Native.GetCurrentThreadId();
+                Native.AttachThreadInput(ourThread, targetThread, true);
+                Native.SetForegroundWindow(hwnd);
+                Native.SetFocus(hwnd);
+                Native.AttachThreadInput(ourThread, targetThread, false);
+            }
+            catch { }
+        }
+        /// <summary>Ищет видимое окно редактора ShareX, сверяя окна по PID процесса (быстро).</summary>
         static IntPtr FindEditorWindow()
         {
             IntPtr found = IntPtr.Zero;
+
+            HashSet<uint> sharex = new HashSet<uint>();
+            foreach (Process p in Process.GetProcessesByName("ShareX")) sharex.Add((uint)p.Id);
+            if (sharex.Count == 0) return IntPtr.Zero;
+
             Native.EnumWindows(delegate(IntPtr h, IntPtr l)
             {
                 if (!Native.IsWindowVisible(h)) return true;
+
                 uint pid;
                 Native.GetWindowThreadProcessId(h, out pid);
-                if (pid == 0) return true;
-                string name;
-                try { name = Process.GetProcessById((int)pid).ProcessName; }
-                catch { return true; }
-                if (!string.Equals(name, "ShareX", StringComparison.OrdinalIgnoreCase)) return true;
+                if (pid == 0 || !sharex.Contains(pid)) return true;
+
                 StringBuilder sb = new StringBuilder(256);
                 Native.GetWindowText(h, sb, 256);
                 string t = sb.ToString();
@@ -498,9 +523,77 @@ namespace ShotTool
                 }
                 return true;
             }, IntPtr.Zero);
+
             return found;
         }
+        public static void ActivateCropSync()
+        {
+            toolbarsHidden = false;   // свежий редактор открывается с панелями
+            System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
+            DateTime end = DateTime.Now.AddSeconds(10);
+            while (DateTime.Now < end)
+            {
+                IntPtr h = FindEditorWindow();
+                if (h != IntPtr.Zero)
+                {
+                    Log.Write("editor window found at " + sw.ElapsedMilliseconds + "ms");
+                    // Активируем редактор принудительно, без долгого ожидания фокуса.
+                    ForceForeground(h);
+                    DateTime focusEnd = DateTime.Now.AddMilliseconds(500);
+                    while (DateTime.Now < focusEnd && Native.GetForegroundWindow() != h)
+                    {
+                        ForceForeground(h);
+                        System.Threading.Thread.Sleep(20);
+                    }
 
+                    Log.Write("editor focus at " + sw.ElapsedMilliseconds + "ms");
+                    CropAndHide();
+                    Log.Write("crop shortcut sent at " + sw.ElapsedMilliseconds + "ms");
+                    return;
+                }
+                System.Threading.Thread.Sleep(50);
+            }
+            Log.Write("sharex editor not found for crop shortcut");
+        }
+
+        /// <summary>J: свободное рисование и возврат панелей, если они были скрыты.</summary>
+        public static void FreehandAndShow()
+        {
+            SendCharF();
+
+            if (toolbarsHidden)
+            {
+                System.Threading.Thread.Sleep(50);
+                SendCtrlH();
+                toolbarsHidden = false;
+                Log.Write("freehand+show sent");
+            }
+            else
+            {
+                Log.Write("freehand sent, toolbars visible");
+            }
+        }
+        /// <summary>Скрыты ли панели в текущем редакторе (Ctrl+H — тогл, поэтому помним сами).</summary>
+        static bool toolbarsHidden;
+
+        /// <summary>Выбирает обрезку; панели прячет только если они ещё видны.</summary>
+        public static void CropAndHide()
+        {
+            SendCharC();
+
+            if (!toolbarsHidden)
+            {
+                System.Threading.Thread.Sleep(50);
+                SendCtrlH();
+                toolbarsHidden = true;
+                Log.Write("crop+hide sent");
+            }
+            else
+            {
+                Log.Write("crop sent, toolbars already hidden");
+            }
+        }
+        /// <summary>Отправляет 'C' — в ShareX это инструмент обрезки.</summary>
         static void SendCharC()
         {
             Native.keybd_event(0x43, 0x2E, 0, IntPtr.Zero);
@@ -508,44 +601,29 @@ namespace ShotTool
             Native.keybd_event(0x43, 0x2E, Native.KEYUP, IntPtr.Zero);
         }
 
-        /// <summary>
-        /// После снимка ждём окно редактора ShareX (до 10 секунд), затем жмём C —
-        /// в ShareX это инструмент обрезки. Асинхронный вариант для трея.
-        /// </summary>
+        /// <summary>Отправляет 'F' — свободное рисование в ShareX.</summary>
+        static void SendCharF()
+        {
+            Native.keybd_event(0x46, 0x21, 0, IntPtr.Zero);
+            System.Threading.Thread.Sleep(40);
+            Native.keybd_event(0x46, 0x21, Native.KEYUP, IntPtr.Zero);
+        }
+        /// <summary>Ctrl+H в редакторе ShareX: скрыть/показать панели инструментов.</summary>
+        static void SendCtrlH()
+        {
+            Native.keybd_event(0x11, 0x1D, 0, IntPtr.Zero);
+            System.Threading.Thread.Sleep(20);
+            Native.keybd_event(0x48, 0x23, 0, IntPtr.Zero);
+            System.Threading.Thread.Sleep(30);
+            Native.keybd_event(0x48, 0x23, Native.KEYUP, IntPtr.Zero);
+            System.Threading.Thread.Sleep(20);
+            Native.keybd_event(0x11, 0x1D, Native.KEYUP, IntPtr.Zero);
+        }
+
+        /// <summary>После снимка ждём окно редактора и включаем обрезку в фоне.</summary>
         public static void ActivateCropWhenEditorOpens()
         {
             System.Threading.ThreadPool.QueueUserWorkItem(delegate { ActivateCropSync(); });
-        }
-
-        /// <summary>
-        /// Синхронный вариант: ждёт редактор и жмёт C. Нужен команде --fullshot,
-        /// где процесс должен дожить до конца работы, а не выйти сразу.
-        /// </summary>
-        public static void ActivateCropSync()
-        {
-            DateTime end = DateTime.Now.AddSeconds(10);
-            while (DateTime.Now < end)
-            {
-                IntPtr h = FindEditorWindow();
-                if (h != IntPtr.Zero)
-                {
-                    // Дожидаемся, что редактор стал активным, и только тогда жмём C.
-                    DateTime focusEnd = DateTime.Now.AddSeconds(2);
-                    while (DateTime.Now < focusEnd && Native.GetForegroundWindow() != h)
-                    {
-                        Native.SetForegroundWindow(h);
-                        System.Threading.Thread.Sleep(30);
-                    }
-                    System.Threading.Thread.Sleep(60);
-                    SendCharC();
-                    System.Threading.Thread.Sleep(60);
-                    SendCharC();
-                    Log.Write("crop shortcut sent");
-                    return;
-                }
-                System.Threading.Thread.Sleep(50);
-            }
-            Log.Write("sharex editor not found for crop shortcut");
         }
     }
 
@@ -650,6 +728,9 @@ namespace ShotTool
         DateTime lastWinM = DateTime.MinValue;
         DateTime lastGesture = DateTime.MinValue;
         DateTime lastComma = DateTime.MinValue;
+        DateTime lastK = DateTime.MinValue;
+        DateTime lastJ = DateTime.MinValue;
+        DateTime lastSemicolon = DateTime.MinValue;
         volatile bool f12Held;
         volatile bool f12Fired;
 
@@ -756,6 +837,57 @@ namespace ShotTool
                     }
                 }
 
+                // --- ; в редакторе ShareX: отмена последнего действия (Ctrl+Z) ---
+                if (k.vkCode == 0xBA && Editor.IsShareXEditorActive())
+                {
+                    bool sctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
+                    bool salt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
+                    bool sshift = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
+                    bool swin = (Native.GetAsyncKeyState(0x5B) & 0x8000) != 0;
+                    if (!sctrl && !salt && !sshift && !swin)
+                    {
+                        if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastSemicolon).TotalMilliseconds > 200)
+                        {
+                            lastSemicolon = DateTime.Now;
+                            Editor.SendCtrlZ();
+                        }
+                        return (IntPtr)1;
+                    }
+                }
+                // --- J в редакторе ShareX: свободное рисование + показ панелей ---
+                if (k.vkCode == 0x4A && Editor.IsShareXEditorActive())
+                {
+                    bool jctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
+                    bool jalt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
+                    bool jshift = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
+                    bool jwin = (Native.GetAsyncKeyState(0x5B) & 0x8000) != 0;
+                    if (!jctrl && !jalt && !jshift && !jwin)
+                    {
+                        if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastJ).TotalMilliseconds > 300)
+                        {
+                            lastJ = DateTime.Now;
+                            Editor.FreehandAndShow();
+                        }
+                        return (IntPtr)1;
+                    }
+                }
+                // --- K в редакторе ShareX: обрезка + скрытие панелей ---
+                if (k.vkCode == 0x4B && Editor.IsShareXEditorActive())
+                {
+                    bool kctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
+                    bool kalt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
+                    bool kshift = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
+                    bool kwin = (Native.GetAsyncKeyState(0x5B) & 0x8000) != 0;
+                    if (!kctrl && !kalt && !kshift && !kwin)
+                    {
+                        if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastK).TotalMilliseconds > 300)
+                        {
+                            lastK = DateTime.Now;
+                            Editor.CropAndHide();
+                        }
+                        return (IntPtr)1;   // K не отдаём редактору
+                    }
+                }
                 // --- Win+, : снимок всего экрана; Win+. : снимок страницы браузера ---
                 if (k.vkCode == 0xBC || k.vkCode == 0xBE)
                 {
@@ -1514,6 +1646,9 @@ namespace ShotTool
             touchpad.TwoFingerEnded += delegate { if (listControl != null) listControl.EndSwipe(); };
             touchpad.Start();
 
+            // Kanata ставит хук последней — тогда она обрабатывает клавиши раньше нас.
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate { RestartKanata(); });
+
             preview = new PreviewPopup();
             IntPtr previewHandle = preview.Handle;   // создаём окно заранее
 
@@ -1947,15 +2082,15 @@ namespace ShotTool
             control.Delete = delegate(string path) { DeleteFile(path); };
             control.DeleteSelected = delegate { DeleteSelectedFiles(); };
             control.Reveal = delegate(string path) { RevealFile(path); };
+            control.TerminalReveal = delegate(string path) { RevealInTerminal(path); };
+            control.Trace = delegate(string text) { Log.Write("list " + text); };
+            control.PadButtonDown = delegate { return touchpad != null && touchpad.ButtonDown; };
             // Временно: свайп-удаление только пишет в лог, файлы не трогаем.
-            control.SwipeDelete = delegate(string path)
-            {
-                Log.Write("swipe delete (dry-run): " + path);
-            };
+            control.SwipeDelete = delegate(string path) { DeleteFile(path); };
             control.SwipeCopy = delegate(string path) { CopyFileToClipboard(path, true); };
             control.Open = delegate(string path, bool fromLeft)
             {
-                try
+                Log.Write("open: " + Path.GetFileName(path) + " left=" + fromLeft);                try
                 {
                     string ext = Path.GetExtension(path).ToLowerInvariant();
                     bool image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" || ext == ".bmp";
@@ -1973,7 +2108,7 @@ namespace ShotTool
             Size target = control.Size;   // фиксируем до Dock=Fill
 
             // Безрамочное окно ровно по размеру контрола — без белых полей меню.
-            ListHostForm host = new ListHostForm();
+            Form host = new Form();
             host.FormBorderStyle = FormBorderStyle.None;
             host.StartPosition = FormStartPosition.Manual;
             host.ShowInTaskbar = false;
@@ -2025,11 +2160,109 @@ namespace ShotTool
             host.Location = new Point(posX, posY);
             host.Show();
         }
+        /// <summary>Скрипт, который держит заголовок вкладки равным текущему каталогу.</summary>
+        static string TerminalScript()
+        {
+            return "$o = $function:prompt; " +
+                   "function global:prompt { $Host.UI.RawUI.WindowTitle = 'ShotTool: ' + (Get-Location).Path; & $o }; " +
+                   "$Host.UI.RawUI.WindowTitle = 'ShotTool: ' + (Get-Location).Path";
+        }
+
+        static string EncodeScript(string text)
+        {
+            return Convert.ToBase64String(Encoding.Unicode.GetBytes(text));
+        }
+        /// <summary>Терминал в нужной папке: существующая вкладка, вкладка в текущем окне или новое окно.</summary>
+        void OpenTerminalAt(string folder)
+        {
+            try
+            {
+                if (TryActivateTerminalTab(folder)) return;
+
+                bool running = Process.GetProcessesByName("WindowsTerminal").Length > 0;
+                string pwshArgs = "pwsh.exe -NoExit -EncodedCommand " + EncodeScript(TerminalScript());
+                if (running) Process.Start("wt.exe", "-w 0 new-tab -d \"" + folder + "\" " + pwshArgs);
+                else Process.Start("wt.exe", "new-tab -d \"" + folder + "\" " + pwshArgs);
+                Log.Write("terminal opened: " + folder + " inTab=" + running);
+            }
+            catch (Exception ex)
+            {
+                Log.Write("terminal: " + ex.Message);
+                try { Process.Start("cmd.exe", "/K cd /d \"" + folder + "\""); } catch { }
+            }
+        }
+
+        /// <summary>Переключается на уже открытую вкладку терминала с этой папкой, если она есть.</summary>
+        bool TryActivateTerminalTab(string folder)
+        {
+            try
+            {
+                System.Windows.Automation.AutomationElement root = System.Windows.Automation.AutomationElement.RootElement;
+                var windows = root.FindAll(System.Windows.Automation.TreeScope.Children,
+                    new System.Windows.Automation.PropertyCondition(
+                        System.Windows.Automation.AutomationElement.ClassNameProperty, "CASCADIA_HOSTING_WINDOW_CLASS"));
+
+                foreach (System.Windows.Automation.AutomationElement window in windows)
+                {
+                    var tabs = window.FindAll(System.Windows.Automation.TreeScope.Descendants,
+                        new System.Windows.Automation.PropertyCondition(
+                            System.Windows.Automation.AutomationElement.ControlTypeProperty,
+                            System.Windows.Automation.ControlType.TabItem));
+
+                    foreach (System.Windows.Automation.AutomationElement tab in tabs)
+                    {
+                        string name = tab.Current.Name ?? "";
+                        bool match = name.IndexOf(folder, StringComparison.OrdinalIgnoreCase) >= 0;
+                        if (!match) continue;
+
+                        object pattern;
+                        if (tab.TryGetCurrentPattern(System.Windows.Automation.SelectionItemPattern.Pattern, out pattern))
+                        {
+                            ((System.Windows.Automation.SelectionItemPattern)pattern).Select();
+                            Native.SetForegroundWindow(new IntPtr(window.Current.NativeWindowHandle));
+                            Log.Write("terminal tab activated: " + name);
+                            return true;
+                        }
+                    }
+                }
+            }
+            catch (Exception ex) { Log.Write("terminal uia: " + ex.Message); }
+            return false;
+        }
+        /// <summary>Тап + второй тап с удержанием: закрыть список, имя файла в буфер, терминал в папке.</summary>
+        void RevealInTerminal(string path)
+        {
+            string name = Path.GetFileName(path);
+            string folder = Path.GetDirectoryName(path);
+            Log.Write("terminal reveal: " + folder + " / " + name);
+
+            Action open = delegate
+            {
+                HidePreview();
+                CloseRecentList();
+
+                try { Clipboard.SetText(name); } catch (Exception ex) { Log.Write("clipboard name: " + ex.Message); }
+
+                OpenTerminalAt(folder);
+            };
+
+            if (marshal != null) marshal.BeginInvoke(open);
+            else open();
+        }
         /// <summary>Открывает Проводник с выделением файла (долгое нажатие на строке).</summary>
+        /// <summary>Удержание на строке: закрыть список и превью, открыть Проводник с выделением файла.</summary>
         void RevealFile(string path)
         {
-            try { Process.Start("explorer.exe", "/select,\"" + path + "\""); }
-            catch (Exception ex) { Log.Write("reveal: " + ex.Message); }
+            Action open = delegate
+            {
+                HidePreview();
+                CloseRecentList();
+                try { Process.Start("explorer.exe", "/select,\"" + path + "\""); }
+                catch (Exception ex) { Log.Write("reveal: " + ex.Message); }
+            };
+
+            if (marshal != null) marshal.BeginInvoke(open);
+            else open();
         }
 
         /// <summary>Удаляет все отмеченные файлы (обе колонки) и обновляет списки.</summary>
@@ -2205,7 +2438,9 @@ namespace ShotTool
                 { "Fn+клавиша (HONOR)", "Событие Fn пропускается, действие не назначено" },
                 { "Тачпад, 3 пальца вниз (Ctrl+Alt+Shift+F7)", "Enter в редакторе ShareX — сохранить" },
                 { "Тачпад, 3 пальца вверх (Ctrl+Alt+Shift+F6)", "Esc в редакторе ShareX — отмена; в VLC F6 — выход" },
-                { "Клавиша меню в редакторе ShareX", "Ctrl+Z — отменить выделение" },
+                { "Клавиша меню ; в редакторе ShareX", "Ctrl+Z — отменить последнее действие" },
+                { "K в редакторе ShareX", "Обрезка и скрытие панелей (C + Ctrl+H)" },
+                { "J в редакторе ShareX", "Свободное рисование и показ панелей (F + Ctrl+H)" },
                 { "Левый клик по иконке в трее", "Окно со списками «Скриншоты» и «Загрузки»" },
                 { "Правый клик по иконке", "Контекстное меню: снимки, перезапуск, выход" },
                 { "Клик по файлу в списке", "Изображения — ShareX, видео — приложение по умолчанию" },
@@ -2242,6 +2477,39 @@ namespace ShotTool
             RebuildMenu();
         }
 
+        /// <summary>Перезапускает Kanata, чтобы её хук стал последним и обрабатывал клавиши раньше нашего.</summary>
+        static void RestartKanata()
+        {
+            try
+            {
+                const string exe = @"C:\Users\ak\scoop\apps\kanata\current\kanata_windows_gui_winIOv2_x64.exe";
+                const string config = @"C:\Users\ak\rc\input\kanata\kanata.kbd";
+                if (!File.Exists(exe) || !File.Exists(config)) { Log.Write("kanata: files not found"); return; }
+
+                System.Threading.Thread.Sleep(1500);   // даём нашему хуку встать
+
+                foreach (Process p in Process.GetProcesses())
+                {
+                    try
+                    {
+                        if (p.ProcessName.StartsWith("kanata", StringComparison.OrdinalIgnoreCase)) p.Kill();
+                    }
+                    catch { }
+                }
+
+                System.Threading.Thread.Sleep(500);
+                ModKeys.ReleaseAll();
+
+                Process.Start(new ProcessStartInfo(exe, "-c \"" + config + "\" --no-wait")
+                {
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                });
+                Log.Write("kanata restarted");
+            }
+            catch (Exception ex) { Log.Write("kanata: " + ex.Message); }
+        }
         void RebuildMenu()
         {
             menu.Items.Clear();
