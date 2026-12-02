@@ -1,20 +1,22 @@
-// ShotTool — маленький трей-инструмент, который связывает нестандартную
-// клавишу снимка HONOR и жесты тачпада с ShareX и «Фотографиями» Windows.
+// ShotTool — маленький трей-инструмент для Windows: снимки экрана, окна и страницы
+// браузера, два списка последних файлов и перехват клавиш/жестов.
 //
 // Что он делает:
-//  1. Fn+F12 (скан-код 0x78, VK 0xFF) — клавиша, которую не умеют привязать
-//     ни ShareX, ни AHK. Хук съедает её и посылает ShareX Ctrl+Alt+Shift+F10
-//     (снимок всего экрана), затем включает в редакторе ShareX обрезку.
-//  2. Win+M / Ctrl+Alt+M — снимок активного окна без заголовка и панели задач:
-//     M съедается (окно не сворачивается), безвредная F24 гасит жест
-//     «Win нажата одна» (иначе вылезает меню Пуск), затем ShareX получает
-//     Win+Ctrl+Alt+Shift+F8 (для Win+M) или Ctrl+Alt+Shift+F9 (для Ctrl+Alt+M).
-//  3. Жесты тачпада: Ctrl+Alt+Shift+F7 (три пальца вниз) = сохранить,
+//  1. Удержание F12 (~0.9 с) — снимок всего экрана: кадр в буфер, ShareX открывает
+//     файл в редакторе с активной обрезкой. Короткое нажатие F12 сбрасывает
+//     залипшие модификаторы и CapsLock.
+//  2. Win+, — снимок всего экрана; Win+. — снимок только страницы активного браузера
+//     (по UIA-прямоугольнику документа). Оба сочетания хук съедает, а безвредная
+//     F24 гасит жест «Win нажата одна» (иначе вылезает меню Пуск).
+//  3. Win+M / Ctrl+Alt+M — снимок активного окна: M съедается (окно не сворачивается),
+//     ShareX получает Win+Ctrl+Alt+Shift+F8 или Ctrl+Alt+Shift+F9.
+//  4. Жесты тачпада: Ctrl+Alt+Shift+F7 (три пальца вниз) = сохранить,
 //     Ctrl+Alt+Shift+F6 (вверх) = отмена — только когда активен редактор ShareX;
 //     тот же F6 в активном окне VLC = выход из плеера (Ctrl+Q).
-//  4. Клавиша Меню в редакторе ShareX = отменить действие (Ctrl+Z).
-//  5. Пункт трея «Редактор последнего снимка» открывает самый свежий PNG
-//     из папки снимков в «Фотографиях» Windows сразу в режиме редактирования.
+//  5. Клавиша Меню в редакторе ShareX = отменить действие (Ctrl+Z).
+//  6. Левый клик по иконке — окно с двумя колонками «Скриншоты» и «Загрузки»
+//     (модуль DualList.cs): превью, возраст файла, мультивыбор и перетаскивание.
+//  7. Правое меню: снимки, таблица всех переназначений, версия, перезапуск, выход.
 //
 // Приложение установлено в C:\Program Files\ShotTool и запускается задачей
 // Планировщика с наивысшими правами, чтобы хук видел клавиатуру окон,
@@ -551,66 +553,6 @@ namespace ShotTool
         }
     }
 
-    /// <summary>Открытие последнего снимка в штатных «Фотографиях» Windows в режиме правки.</summary>
-    static class Photos
-    {
-        /// <summary>Открывает самый свежий снимок в штатной галерее Windows (без режима правки).</summary>
-        public static void OpenLast()
-        {
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate
-            {
-                try
-                {
-                    string file = Newest();
-                    if (file == null) { Log.Write("photos: no screenshots"); return; }
-                    Process.Start("ms-photos:viewer?fileName=" + Uri.EscapeDataString(file));
-                    Log.Write("photos open: " + file);
-                }
-                catch (Exception ex) { Log.Write("photos: " + ex.Message); }
-            });
-        }
-
-        /// <summary>Самый свежий файл в папке снимков.</summary>
-        public static string Newest()
-        {
-            string[] files = Directory.GetFiles(ShareXInfo.ShotsDir, "*.png");
-            if (files.Length == 0) return null;
-            Array.Sort(files, delegate(string a, string b)
-            {
-                return File.GetLastWriteTime(a).CompareTo(File.GetLastWriteTime(b));
-            });
-            return files[files.Length - 1];
-        }
-    }
-
-    /// <summary>Открытие последнего снимка в редакторе ShareX через временную копию.</summary>
-    static class ShareXEditor
-    {
-        public static void OpenLast()
-        {
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate
-            {
-                try
-                {
-                    string file = Photos.Newest();
-                    if (file == null) { Log.Write("sharex editor: no screenshots"); return; }
-
-                    // Открываем временную копию: сохранение в редакторе (Enter) запишет
-                    // новую версию в папку снимков, оригинал останется, редактор закроется сразу.
-                    Directory.CreateDirectory(ShareXInfo.TempDir);
-                    string temp = Path.Combine(ShareXInfo.TempDir,
-                        "edit-" + DateTime.Now.ToString("HH-mm-ss") + "-" + Path.GetFileName(file));
-                    File.Copy(file, temp, true);
-
-                    Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + temp + "\"");
-                    Editor.LastOpenedAt = DateTime.Now;
-                    Editor.LastTempName = Path.GetFileName(temp);
-                    Log.Write("sharex editor open: " + temp);
-                }
-                catch (Exception ex) { Log.Write("sharex editor: " + ex.Message); }
-            });
-        }
-    }
     /// <summary>Сброс залипших модификаторов (F12 теперь обрабатывает ShotTool).</summary>
     static class ModKeys
     {
@@ -656,15 +598,18 @@ namespace ShotTool
     /// </summary>
     class HookManager : IDisposable
     {
-        public event EventHandler Pressed;   // Fn+F12 / удержание F12
-        public event EventHandler Tapped;    // короткий тап F12
+        public event EventHandler Pressed;   // удержание F12
+        public event EventHandler Tapped;    // короткое нажатие F12
         public event Action EscapePressed;   // Esc (для закрытия списка)
+        public event EventHandler CommaPressed;   // Win+,
+        public event EventHandler PeriodPressed;  // Win+.
 
         IntPtr handle = IntPtr.Zero;
         Native.HookProc proc;
         DateTime lastDown = DateTime.MinValue;
         DateTime lastWinM = DateTime.MinValue;
         DateTime lastGesture = DateTime.MinValue;
+        DateTime lastComma = DateTime.MinValue;
         volatile bool f12Held;
         volatile bool f12Fired;
 
@@ -771,6 +716,37 @@ namespace ShotTool
                     }
                 }
 
+                // --- Win+, : снимок всего экрана; Win+. : снимок страницы браузера ---
+                if (k.vkCode == 0xBC || k.vkCode == 0xBE)
+                {
+                    bool wDown = (Native.GetAsyncKeyState(0x5B) & 0x8000) != 0;
+                    bool cDown = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
+                    bool aDown = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
+                    bool sDown = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
+                    if (wDown && !cDown && !aDown && !sDown)
+                    {
+                        if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastComma).TotalMilliseconds > 300)
+                        {
+                            lastComma = DateTime.Now;
+
+                            // Без этого shell увидит «одинокую» Win и откроет Пуск.
+                            Native.keybd_event(0x87, 0x76, 0, IntPtr.Zero);
+                            Native.keybd_event(0x87, 0x76, Native.KEYUP, IntPtr.Zero);
+
+                            if (k.vkCode == 0xBC)
+                            {
+                                EventHandler h = CommaPressed;
+                                if (h != null) h(this, EventArgs.Empty);
+                            }
+                            else
+                            {
+                                EventHandler h = PeriodPressed;
+                                if (h != null) h(this, EventArgs.Empty);
+                            }
+                        }
+                        return (IntPtr)1;
+                    }
+                }
                 // --- Жесты тачпада (назначены в Windows на Ctrl+Alt+Shift+F7/F6) ---
                 // F7 (вниз) = сохранить, F6 (вверх) = отмена в редакторе ShareX;
                 // F6 в активном окне VLC = выход из плеера.
@@ -1301,277 +1277,6 @@ namespace ShotTool
             if (IsHandleCreated) ShowWindow(Handle, SW_HIDE);
         }
     }
-    /// <summary>Скруглённый прямоугольник для рамок и обрезки углов.</summary>
-    static class Rounded
-    {
-        public static GraphicsPath Rect(float x, float y, float w, float h, float r)
-        {
-            GraphicsPath path = new GraphicsPath();
-            float d = r * 2;
-            path.AddArc(x, y, d, d, 180, 90);
-            path.AddArc(x + w - d, y, d, d, 270, 90);
-            path.AddArc(x + w - d, y + h - d, d, d, 0, 90);
-            path.AddArc(x, y + h - d, d, d, 90, 90);
-            path.CloseFigure();
-            return path;
-        }
-    }
-    /// <summary>Две колонки последних файлов: слева снимки, справа загрузки, с пустыми строками для симметрии.</summary>
-    sealed class DualListControl : Control
-    {
-        public List<string> LeftFiles = new List<string>();
-        public List<string> RightFiles = new List<string>();
-        public string LeftHeader = "Скриншоты";
-        public string RightHeader = "Загрузки";
-        public string LeftFolder = "";
-        public string RightFolder = "";
-        public Action<string> Hover;
-        public Action<string, bool> Open;
-        public Action<string> Copy;
-        public Action LeftHeaderClick;
-        public Action RightHeaderClick;
-
-        const int Rows = 10;
-        const int NumWidth = 44;
-        const int Gap = 0;
-        readonly Font font = SystemFonts.MenuFont;
-        readonly Font smallFont;
-        readonly Font headerFont;
-        readonly ToolTip tip = new ToolTip();
-        int rowH;
-        int headerH;
-        int colW;
-        int hoverIndex = -1;
-        int headerHover = -1;
-        int pressIndex = -1;
-        Point pressPoint;
-        bool dragging;
-        bool copied;
-        System.Threading.Timer holdTimer;
-
-        public DualListControl()
-        {
-            rowH = font.Height + 10;
-            headerH = font.Height + 12;
-            headerFont = new Font(font, FontStyle.Bold);
-            smallFont = new Font(font.FontFamily, Math.Max(6.5f, font.SizeInPoints - 2.5f), FontStyle.Regular);
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
-            BackColor = SystemColors.Menu;
-            tip.InitialDelay = 400;
-            tip.ReshowDelay = 100;
-        }
-
-        public void Measure()
-        {
-            using (Graphics g = CreateGraphics())
-            {
-                int w = 200;
-                foreach (string f in LeftFiles) w = Math.Max(w, (int)g.MeasureString(Path.GetFileName(f), font).Width + NumWidth + 20);
-                foreach (string f in RightFiles) w = Math.Max(w, (int)g.MeasureString(Path.GetFileName(f), font).Width + NumWidth + 20);
-                colW = Math.Min(430, Math.Max(240, w));
-            }
-            Size = new Size(colW * 2 + Gap, headerH + Rows * rowH);
-        }
-
-        int HitTest(Point p)
-        {
-            if (p.Y < headerH) return -1;
-            int row = (p.Y - headerH) / rowH;
-            if (row < 0 || row >= Rows) return -1;
-            if (p.X < colW) return row;
-            if (p.X >= colW + Gap) return Rows + row;
-            return -1;
-        }
-
-        string PathAt(int idx)
-        {
-            if (idx < 0) return null;
-            if (idx < Rows)
-            {
-                int fi = Rows - 1 - idx;
-                return fi < LeftFiles.Count ? LeftFiles[fi] : null;
-            }
-            int j = idx - Rows;
-            int fj = Rows - 1 - j;
-            return fj < RightFiles.Count ? RightFiles[fj] : null;
-        }
-
-        /// <summary>Сколько времени назад появился файл: 05m, 12h, 03d, 02M, 01y.</summary>
-        static string AgeLabel(string path)
-        {
-            try
-            {
-                TimeSpan age = DateTime.Now - File.GetLastWriteTime(path);
-                if (age.TotalMilliseconds < 0) age = TimeSpan.Zero;
-                if (age.TotalMinutes < 60) return ((int)age.TotalMinutes).ToString("00") + "m";
-                if (age.TotalHours < 24) return ((int)age.TotalHours).ToString("00") + "h";
-                if (age.TotalDays < 30) return ((int)age.TotalDays).ToString("00") + "d";
-                if (age.TotalDays < 365) return ((int)(age.TotalDays / 30)).ToString("00") + "M";
-                return ((int)(age.TotalDays / 365)).ToString("00") + "y";
-            }
-            catch { return ""; }
-        }
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Graphics g = e.Graphics;
-            g.Clear(SystemColors.Menu);
-            DrawColumn(g, 0, LeftHeader, LeftFiles, 0, 0);
-            DrawColumn(g, colW + Gap, RightHeader, RightFiles, Rows, 1);
-
-            // Рамка окна по скруглённому контуру (совпадает со скруглением формы).
-            g.SmoothingMode = SmoothingMode.AntiAlias;
-            using (Pen border = new Pen(Color.FromArgb(255, 140, 40, 40), 3))
-            using (GraphicsPath round = Rounded.Rect(1.5f, 1.5f, Width - 3, Height - 3, 12))
-            {
-                g.DrawPath(border, round);
-            }
-
-            // Тонкий разделитель между колонками.
-            using (Brush sep = new SolidBrush(Color.FromArgb(190, 190, 190))) g.FillRectangle(sep, colW, 0, 2, Height);
-        }
-
-        void DrawColumn(Graphics g, int x, string header, List<string> files, int baseIndex, int headerIndex)
-        {
-            Rectangle headerRect = new Rectangle(x, 0, colW, headerH);
-            bool headHover = headerHover == headerIndex;
-            using (Brush hb = new SolidBrush(headHover ? Color.FromArgb(255, 214, 220, 236) : Color.FromArgb(232, 232, 232)))
-                g.FillRectangle(hb, headerRect);
-            TextRenderer.DrawText(g, header, headerFont, new Rectangle(x + 8, 0, colW - 12, headerH), SystemColors.MenuText,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-            using (Pen pen = new Pen(Color.FromArgb(210, 210, 210))) g.DrawLine(pen, x, headerH - 1, x + colW, headerH - 1);
-
-            for (int i = 0; i < Rows; i++)
-            {
-                Rectangle r = new Rectangle(x, headerH + i * rowH, colW, rowH);
-                int idx = baseIndex + i;
-                bool hover = idx == hoverIndex;
-                if (hover) using (Brush hb = new SolidBrush(SystemColors.Highlight)) g.FillRectangle(hb, r);
-                else if (i % 2 == 1) using (Brush hb = new SolidBrush(Color.FromArgb(247, 247, 247))) g.FillRectangle(hb, r);
-
-                Rectangle numRect = new Rectangle(x + 4, r.Top, NumWidth - 4, rowH);
-                using (Brush nb = new SolidBrush(hover ? SystemColors.Highlight : Color.FromArgb(238, 238, 238))) g.FillRectangle(nb, numRect);
-                int fileIndex = Rows - 1 - i;
-                string text = fileIndex < files.Count ? AgeLabel(files[fileIndex]) : "";
-                TextRenderer.DrawText(g, text, smallFont, numRect, hover ? SystemColors.HighlightText : SystemColors.GrayText,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
-
-                if (fileIndex < files.Count)
-                {
-                    Rectangle textRect = new Rectangle(x + NumWidth + 6, r.Top, colW - NumWidth - 10, rowH);
-                    TextRenderer.DrawText(g, Path.GetFileName(files[fileIndex]), font, textRect,
-                        hover ? SystemColors.HighlightText : SystemColors.MenuText,
-                        TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-                }
-            }
-        }
-
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            // Заголовки
-            int newHeader = -1;
-            if (e.Y < headerH)
-            {
-                if (e.X < colW) newHeader = 0;
-                else if (e.X >= colW + Gap) newHeader = 1;
-            }
-            if (newHeader != headerHover)
-            {
-                headerHover = newHeader;
-                Invalidate();
-                if (newHeader == 0) tip.Show("Открыть папку: " + LeftFolder, this, e.X + 14, e.Y + 14, 3000);
-                else if (newHeader == 1) tip.Show("Открыть папку: " + RightFolder, this, e.X + 14, e.Y + 14, 3000);
-                else tip.Hide(this);
-            }
-
-            int idx = HitTest(e.Location);
-            if (idx != hoverIndex)
-            {
-                hoverIndex = idx;
-                Invalidate();
-                if (Hover != null) Hover(PathAt(idx));
-            }
-
-            if (e.Button == MouseButtons.Left && !dragging && pressIndex >= 0 &&
-                (Math.Abs(e.X - pressPoint.X) > 4 || Math.Abs(e.Y - pressPoint.Y) > 4))
-            {
-                dragging = true;
-                StopHold();
-                if (Hover != null) Hover(null);
-                string path = PathAt(pressIndex);
-                if (path != null)
-                {
-                    try { DoDragDrop(new DataObject(DataFormats.FileDrop, new string[] { path }), DragDropEffects.Copy); }
-                    catch (Exception ex) { Log.Write("drag: " + ex.Message); }
-                }
-            }
-            base.OnMouseMove(e);
-        }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            if (e.Button == MouseButtons.Left)
-            {
-                if (e.Y < headerH)
-                {
-                    if (e.X < colW) { if (LeftHeaderClick != null) LeftHeaderClick(); }
-                    else if (e.X >= colW + Gap) { if (RightHeaderClick != null) RightHeaderClick(); }
-                    return;
-                }
-
-                pressIndex = HitTest(e.Location);
-                pressPoint = e.Location;
-                dragging = false;
-                copied = false;
-                StopHold();
-
-                string path = PathAt(pressIndex);
-                if (path != null)
-                {
-                    holdTimer = new System.Threading.Timer(delegate
-                    {
-                        if (dragging) return;
-                        copied = true;
-                        if (Copy != null) Copy(path);
-                    }, null, 600, System.Threading.Timeout.Infinite);
-                }
-            }
-            base.OnMouseDown(e);
-        }
-
-        protected override void OnMouseUp(MouseEventArgs e)
-        {
-            StopHold();
-            if (e.Button == MouseButtons.Left && !dragging && !copied && hoverIndex >= 0)
-            {
-                string path = PathAt(hoverIndex);
-                if (path != null && Open != null) Open(path, hoverIndex < Rows);
-            }
-            pressIndex = -1;
-            dragging = false;
-            base.OnMouseUp(e);
-        }
-
-        void StopHold()
-        {
-            if (holdTimer != null)
-            {
-                holdTimer.Dispose();
-                holdTimer = null;
-            }
-        }
-
-        protected override void Dispose(bool disposing)
-        {
-            if (disposing)
-            {
-                StopHold();
-                tip.Dispose();
-                headerFont.Dispose();
-                smallFont.Dispose();
-            }
-            base.Dispose(disposing);
-        }
-    }
     /// <summary>Приложение-трей: меню, иконка, установка хука и ожидание Проводника.</summary>
     class TrayApp : ApplicationContext
     {
@@ -1614,7 +1319,7 @@ namespace ShotTool
 
             tray = new NotifyIcon();
             tray.Icon = Icons.Create();
-            tray.Text = "ЛКМ — окно, двойной — весь экран, удержание — папка";
+            tray.Text = "ShotTool " + AppInfo.Version;
 
             // Клики по иконке обрабатываем сами: NotifyIcon отдаёт MouseDown/MouseUp
             // почти одновременно, поэтому удержание по его событиям не поймать.
@@ -1627,6 +1332,8 @@ namespace ShotTool
             mouseHook.LeftUp += delegate { OnPhysicalUp(); };
             mouseHook.RightDown += delegate { if (marshal != null) marshal.BeginInvoke((Action)CloseRecentList); };
             hook.EscapePressed += delegate { if (marshal != null) marshal.BeginInvoke((Action)CloseRecentList); };
+            hook.CommaPressed += delegate { ShotFullScreen(); };
+            hook.PeriodPressed += delegate { CapturePageOfBrowser(); };
             mouseHook.Install();
 
             preview = new PreviewPopup();
@@ -1698,6 +1405,29 @@ namespace ShotTool
 
             Log.Write("f12 tap: " + msg);
             if (marshal != null) marshal.BeginInvoke((Action)delegate { Notify(msg); });
+        }
+        /// <summary>Win+. — снимок только области страницы активного браузера.</summary>
+        void CapturePageOfBrowser()
+        {
+            IntPtr target = lastAppWindow;
+            string proc = null;
+            if (target != IntPtr.Zero && Native.IsWindow(target))
+            {
+                uint pid;
+                Native.GetWindowThreadProcessId(target, out pid);
+                try { if (pid != 0) proc = Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); } catch { }
+            }
+
+            bool browser = proc == "zen" || proc == "firefox" || proc == "chrome" || proc == "msedge"
+                        || proc == "brave" || proc == "vivaldi" || proc == "opera";
+            if (!browser)
+            {
+                Notify("Активное окно — не браузер");
+                return;
+            }
+
+            IntPtr hwnd = target;
+            if (marshal != null) marshal.BeginInvoke((Action)delegate { CapturePage(hwnd); });
         }
         /// <summary>Снимок окна, активного до клика по трею: без переключения фокуса и без таскбара.</summary>
         void ShotWindow()
@@ -1813,8 +1543,8 @@ namespace ShotTool
         }
 
         /// <summary>
-        /// Физическое отпускание. Удержание — папка уже открыта; двойной клик — весь экран;
-        /// одиночный — снимок окна (с задержкой, чтобы успеть отличить двойной).
+        /// Физическое отпускание: удержание уже обработано, иначе сразу открываем списки.
+        /// Двойной клик не различается — задержки на ожидание второго клика нет.
         /// </summary>
         void OnPhysicalUp()
         {
@@ -2042,8 +1772,10 @@ namespace ShotTool
                 {
                     string ext = Path.GetExtension(path).ToLowerInvariant();
                     bool image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" || ext == ".bmp";
-                    if (fromLeft && image) Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + path + "\"");
+                    if (image) Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + path + "\"");
                     else Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
+                    HidePreview();
+                    CloseRecentList();
                 }
                 catch (Exception ex) { Log.Write("open file: " + ex.Message); }
             };
@@ -2066,7 +1798,7 @@ namespace ShotTool
             host.ClientSize = target;
             try
             {
-                IntPtr rgn = Native.CreateRoundRectRgn(0, 0, host.Width + 1, host.Height + 1, 14, 14);
+                IntPtr rgn = Native.CreateRoundRectRgn(0, 0, host.Width + 1, host.Height + 1, 36, 36);
                 host.Region = Region.FromHrgn(rgn);
             }
             catch { }
@@ -2077,10 +1809,13 @@ namespace ShotTool
             List<string> all = new List<string>(shots);
             foreach (string f in downloads) if (!all.Contains(f)) all.Add(f);
             PrunePreviewCache(all);
+            Rectangle screenArea = Screen.FromPoint(Cursor.Position).WorkingArea;
+            int pmaxW = Math.Max(200, (int)(screenArea.Width * 0.66));
+            int pmaxH = Math.Max(150, (int)(screenArea.Height * 0.60));
             foreach (string file in all)
             {
                 string path = file;
-                System.Threading.ThreadPool.QueueUserWorkItem(delegate { PreloadPreview(path); });
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate { PreloadPreview(path, pmaxW, pmaxH); });
             }
 
             Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
@@ -2143,115 +1878,72 @@ namespace ShotTool
             HidePreview();
         }
         /// <summary>Собирает меню заново: пять последних снимков идут отдельной секцией.</summary>
+        /// <summary>Таблица всех переназначений клавиш, жестов и кликов.</summary>
+        void ShowRemaps()
+        {
+            Form f = new Form();
+            f.Text = "Все переназначения — ShotTool";
+            f.StartPosition = FormStartPosition.CenterScreen;
+            f.ClientSize = new Size(780, 560);
+            f.MinimizeBox = false;
+            f.MaximizeBox = false;
+
+            DataGridView grid = new DataGridView();
+            grid.Dock = DockStyle.Fill;
+            grid.ReadOnly = true;
+            grid.AllowUserToAddRows = false;
+            grid.AllowUserToDeleteRows = false;
+            grid.AllowUserToResizeRows = false;
+            grid.RowHeadersVisible = false;
+            grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
+            grid.MultiSelect = false;
+            grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+            grid.Columns.Add("key", "Что нажимаем");
+            grid.Columns.Add("act", "Что делает ShotTool");
+            grid.Columns[0].FillWeight = 34;
+            grid.Columns[1].FillWeight = 66;
+
+            string[,] rows =
+            {
+                { "F12 — короткое нажатие", "Отпускает зажатые модификаторы и снимает CapsLock" },
+                { "F12 — удержание ~0.9 с", "Снимок всего экрана, ShareX открывается с обрезкой" },
+                { "Win+M или Ctrl+Alt+M", "Снимок активного окна без смены фокуса" },
+                { "Win+,", "Снимок всего экрана, ShareX с обрезкой" },
+                { "Win+.", "Снимок страницы активного браузера" },
+                { "Fn+клавиша (HONOR)", "Событие Fn пропускается, действие не назначено" },
+                { "Тачпад, 3 пальца вниз (Ctrl+Alt+Shift+F7)", "Enter в редакторе ShareX — сохранить" },
+                { "Тачпад, 3 пальца вверх (Ctrl+Alt+Shift+F6)", "Esc в редакторе ShareX — отмена; в VLC F6 — выход" },
+                { "Клавиша меню в редакторе ShareX", "Ctrl+Z — отменить выделение" },
+                { "Левый клик по иконке в трее", "Окно со списками «Скриншоты» и «Загрузки»" },
+                { "Правый клик по иконке", "Контекстное меню: снимки, перезапуск, выход" },
+                { "Клик по файлу в списке", "Изображения — ShareX, видео — приложение по умолчанию" },
+                { "Удержание на файле", "Файл в буфер обмена (как Ctrl+C)" },
+                { "Перетаскивание файла", "Файлы вставляются в окно назначения" },
+                { "Клик по времени в списке", "Галочка выбора; можно выбрать несколько и перетащить" },
+                { "Клик по заголовку колонки", "Открыть папку и выделить свежий файл" },
+                { "Esc или клик мимо списка", "Закрыть список" },
+            };
+
+            for (int i = 0; i < rows.GetLength(0); i++) grid.Rows.Add(rows[i, 0], rows[i, 1]);
+
+            f.Controls.Add(grid);
+            f.ShowDialog();
+        }
         void RebuildMenu()
         {
             menu.Items.Clear();
 
-            menu.Items.Add("Снимок всего экрана (Fn+F12)", null, delegate { ShotFullScreen(); });
+            menu.Items.Add("Снимок всего экрана (Win+, / F12)", null, delegate { ShotFullScreen(); });
             menu.Items.Add("Снимок окна (Win+M)", null, delegate { ShotWindow(); });
+            menu.Items.Add("Снимок страницы браузера (Win+.)", null, delegate { CapturePageOfBrowser(); });
             menu.Items.Add(new ToolStripSeparator());
-
-            menu.Items.Add("Открыть в галерее Windows", null, delegate { Photos.OpenLast(); });
-            menu.Items.Add("Открыть папку снимков", null, delegate { OpenShotsFolder(); });
-            menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Все переназначения клавиш", null, delegate { ShowRemaps(); });
             menu.Items.Add("Версия " + AppInfo.Version, null, delegate { OpenChangelog(); });
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Перезапуск", null, delegate { RestartApp(); });
             menu.Items.Add("Выход", null, delegate { ExitThread(); });
         }
 
-        /// <summary>Пункт меню для снимка: превью, удержание — файл в буфер, перетаскивание, клик — открыть в редакторе.</summary>
-        ToolStripMenuItem MakeRecentItem(string path, int number, bool openInShareX)
-        {
-            ToolStripMenuItem item = new ToolStripMenuItem(Path.GetFileName(path));
-            item.Tag = path;
-            item.Image = NumberImage(number);
-            item.ImageScaling = ToolStripItemImageScaling.None;
-
-            item.MouseEnter += delegate { ShowPreview(item, path); };
-
-            Point downPoint = Point.Empty;
-            bool dragging = false;
-            bool heldCopy = false;
-            System.Threading.Timer holdTimer = null;
-
-            item.MouseDown += delegate(object s, MouseEventArgs e)
-            {
-                if (e.Button != MouseButtons.Left) return;
-                downPoint = e.Location;
-                dragging = false;
-                heldCopy = false;
-                if (holdTimer != null) holdTimer.Dispose();
-                holdTimer = new System.Threading.Timer(delegate
-                {
-                    if (dragging) return;
-                    heldCopy = true;
-                    CopyFileToClipboard(path);
-                }, null, 600, System.Threading.Timeout.Infinite);
-            };
-
-            item.MouseUp += delegate
-            {
-                if (holdTimer != null)
-                {
-                    holdTimer.Dispose();
-                    holdTimer = null;
-                }
-            };
-
-            item.MouseMove += delegate(object s, MouseEventArgs e)
-            {
-                if (e.Button != MouseButtons.Left || dragging) return;
-                if (Math.Abs(e.X - downPoint.X) < 4 && Math.Abs(e.Y - downPoint.Y) < 4) return;
-                dragging = true;
-                if (holdTimer != null)
-                {
-                    holdTimer.Dispose();
-                    holdTimer = null;
-                }
-                HidePreview();
-                try
-                {
-                    DataObject data = new DataObject(DataFormats.FileDrop, new string[] { path });
-                    item.DoDragDrop(data, DragDropEffects.Copy);
-                }
-                catch (Exception ex) { Log.Write("drag: " + ex.Message); }
-            };
-
-            item.Click += delegate
-            {
-                if (heldCopy) { heldCopy = false; return; }
-                try
-                {
-                    string ext = Path.GetExtension(path).ToLowerInvariant();
-                    bool image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" || ext == ".bmp";
-                    if (openInShareX && image) Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + path + "\"");
-                    else Process.Start(new ProcessStartInfo(path) { UseShellExecute = true });
-                }
-                catch (Exception ex) { Log.Write("open file: " + ex.Message); }
-            };
-
-            return item;
-        }
-
-        /// <summary>Маленькая картинка с номером для левой полосы пункта меню.</summary>
-        static Image NumberImage(int number)
-        {
-            Bitmap bmp = new Bitmap(36, 36);
-            using (Graphics g = Graphics.FromImage(bmp))
-            {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Color.Transparent);
-                using (Font f = new Font("Segoe UI", 14f, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (Brush b = new SolidBrush(Color.FromArgb(210, 210, 210)))
-                {
-                    string s = number.ToString();
-                    SizeF sz = g.MeasureString(s, f);
-                    g.DrawString(s, f, b, (36 - sz.Width) / 2, (36 - sz.Height) / 2);
-                }
-            }
-            return bmp;
-        }
         /// <summary>Кладёт файл в буфер обмена (как Ctrl+C по файлу в Проводнике).</summary>
         void CopyFileToClipboard(string path)
         {
@@ -2300,10 +1992,10 @@ namespace ShotTool
             {
                 Bitmap bmp;
                 lock (previewLock) previewCache.TryGetValue(path, out bmp);
-                Log.Write("preview hover hit=" + (bmp != null));
                 if (bmp == null)
                 {
-                    PreloadPreview(path);
+                    Rectangle sa = Screen.FromPoint(Cursor.Position).WorkingArea;
+                    PreloadPreview(path, Math.Max(200, (int)(sa.Width * 0.66)), Math.Max(150, (int)(sa.Height * 0.60)));
                     lock (previewLock) previewCache.TryGetValue(path, out bmp);
                 }
                 if (bmp == null) return;
@@ -2315,7 +2007,7 @@ namespace ShotTool
         }
 
         /// <summary>Заранее масштабирует превью снимка и держит его в кэше.</summary>
-        void PreloadPreview(string path)
+        void PreloadPreview(string path, int maxW, int maxH)
         {
             try
             {
@@ -2330,9 +2022,6 @@ namespace ShotTool
                 }
                 System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
 
-                Rectangle wa = Screen.PrimaryScreen.WorkingArea;
-                int maxW = Math.Max(200, (int)(wa.Width * 0.66));
-                int maxH = Math.Max(150, (int)(wa.Height * 0.60));
 
                 Bitmap scaled;
                 using (Image img = Image.FromFile(path))

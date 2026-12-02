@@ -1,6 +1,7 @@
 param(
     [string]$Version = '',
-    [switch]$UpdateManifest
+    [switch]$UpdateManifest,
+    [switch]$Deploy
 )
 
 $ErrorActionPreference = 'Stop'
@@ -32,7 +33,7 @@ foreach ($dll in @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase')) {
 }
 $manifest = Join-Path $root 'ShotTool.manifest'
 & $csc /nologo /target:winexe /out:"$pkg\ShotTool.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll `
-    /win32manifest:$manifest @uiaRefs (Join-Path $root 'ShotTool.cs') $asm
+    /win32manifest:$manifest @uiaRefs (Join-Path $root 'ShotTool.cs') (Join-Path $root 'DualList.cs') $asm
 if ($LASTEXITCODE -ne 0) { throw "compile failed: $LASTEXITCODE" }
 Remove-Item $asm -Force
 
@@ -58,3 +59,11 @@ if ($UpdateManifest) {
     "Manifest: $manifestPath"
 }
 
+if ($Deploy) {
+    # Кладём exe в staging и запускаем задачу DeployShotTool — установка без UAC.
+    $stage = Join-Path $env:TEMP 'shottool'
+    New-Item -ItemType Directory -Force $stage | Out-Null
+    Copy-Item (Join-Path $pkg 'ShotTool.exe') (Join-Path $stage 'ShotTool.exe') -Force
+    Start-Process 'schtasks.exe' -ArgumentList '/Run','/TN','DeployShotTool' -Wait
+    "Deployed via DeployShotTool"
+}
