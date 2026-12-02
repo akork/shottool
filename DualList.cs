@@ -335,6 +335,7 @@ namespace ShotTool
 
             swipePendingPath = path;
             swipePendingDelete = swipeOffset < 0;
+            if (Trace != null) Trace("swipe armed delete=" + swipePendingDelete + " path=" + Path.GetFileName(path));
             swipeMessage = swipePendingDelete ? "Файл удалён" : "Скопировано в буфер";
 
             if (swipeIdle != null) swipeIdle.Stop();
@@ -354,6 +355,7 @@ namespace ShotTool
 
             string path = swipePendingPath;
             bool delete = swipePendingDelete;
+            if (Trace != null) Trace("swipe fired delete=" + delete + " path=" + (path == null ? "null" : Path.GetFileName(path)));
             swipePendingPath = null;
             swipeMessage = null;
             Invalidate();
@@ -854,7 +856,11 @@ namespace ShotTool
         void CancelSwipeOnLeave()
         {
             if (swipeIndex < 0) return;
-            if (swipeOffset == 0 && swipeMessage == null) return;
+
+            // Действие уже взведено (показано сообщение) — уход курсора его не отменяет.
+            if (swipeMessage != null) return;
+
+            if (swipeOffset == 0) return;
 
             if (swipeIdle != null) swipeIdle.Stop();
             if (swipeHold != null) swipeHold.Stop();
