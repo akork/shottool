@@ -1,10 +1,10 @@
 {
-  "version": "1.2.0",
-  "description": "Tray helper for HONOR laptops: maps the Fn+F12 screenshot key, Win+M and touchpad gestures to ShareX, and opens the last screenshot in Photos.",
+  "version": "1.7.0",
+  "description": "Tray helper for HONOR laptops: screen/window/browser screenshots, a two-column list of recent screenshots and downloads with previews, touchpad swipe actions and ShareX editor shortcuts.",
   "homepage": "https://github.com/akork/shottool",
   "license": "MIT",
-  "url": "https://github.com/akork/shottool/releases/download/v1.2.0/ShotTool-1.2.0.zip",
-  "hash": "sha256:041ea0f3945a79043c2176dc70e890c2c9155f7d76469a74ffa6a12d5ecd05db",
+  "url": "https://github.com/akork/shottool/releases/download/v1.7.0/ShotTool-1.7.0.zip",
+  "hash": "sha256:0d848a839e8c0fecb51664b53be543a0d57770c0dfe3acee3c5dffeb6d90ebfd",
   "post_install": [
     "$p = Start-Process -FilePath \"$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',\"$dir\\install.ps1\",'-Source',\"$dir\\ShotTool.exe\"); if ($p.ExitCode -ne 0) { throw \"install.ps1 failed: $($p.ExitCode)\" }"
   ],
@@ -13,6 +13,7 @@
   ],
   "notes": [
     "При установке один раз появится запрос UAC: создаются задачи Планировщика и папка C:\\Program Files\\ShotTool.",
-    "Нужен ShareX с горячими клавишами Ctrl+Alt+Shift+F10/F9 и Win+Ctrl+Alt+Shift+F8 — см. README."
+    "Для снимка окна (Win+M) в ShareX нужна горячая клавиша Win+Ctrl+Alt+Shift+F8 -> ActiveWindow; полный экран ShotTool снимает сам.",
+    "Клавиши редактора: K — обрезка и скрытие панелей, J — кисть, ; — отмена. См. README."
   ]
 }
