@@ -33,7 +33,7 @@ foreach ($dll in @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase')) {
 }
 $manifest = Join-Path $root 'ShotTool.manifest'
 & $csc /nologo /target:winexe /out:"$pkg\ShotTool.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll `
-    /win32manifest:$manifest @uiaRefs (Join-Path $root 'ShotTool.cs') (Join-Path $root 'DualList.cs') $asm
+    /win32manifest:$manifest /win32icon:"$root\ShotTool.ico" /resource:"$root\ShotTool.ico" @uiaRefs (Join-Path $root 'ShotTool.cs') (Join-Path $root 'DualList.cs') (Join-Path $root 'Touchpad.cs') $asm
 if ($LASTEXITCODE -ne 0) { throw "compile failed: $LASTEXITCODE" }
 Remove-Item $asm -Force
 

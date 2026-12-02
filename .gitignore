@@ -2,3 +2,5 @@ dist/
 *.exe
 *.zip
 .vs/
+tools/
+icons-mockups/

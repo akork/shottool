@@ -129,6 +129,8 @@ namespace ShotTool
 
         [DllImport("gdi32.dll")]
         public static extern IntPtr CreateRoundRectRgn(int x1, int y1, int x2, int y2, int w, int h);
+        [DllImport("user32.dll")]
+        public static extern bool DestroyIcon(IntPtr hIcon);
 
         [DllImport("user32.dll")]
         public static extern IntPtr FindWindowEx(IntPtr hWndParent, IntPtr hWndChildAfter, string lpszClass, string lpszWindow);
@@ -197,6 +199,44 @@ namespace ShotTool
     }
 
     /// <summary>Версия приложения: её подставляет сборка (AssemblyInformationalVersion в build.ps1).</summary>
+    /// <summary>Выбранный вариант иконки трея (индекс в Icons.Names), хранится в %APPDATA%\ShotTool\icon.txt.</summary>
+    static class IconStyle
+    {
+        public static int Current = 6;   // по умолчанию «Диафрагма»
+        public static int Percent = 110; // размер белого рисунка, проценты
+
+        static string FilePath
+        {
+            get
+            {
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "ShotTool", "icon.txt");
+            }
+        }
+
+        public static void Load()
+        {
+            try
+            {
+                if (!File.Exists(FilePath)) return;
+
+                string[] parts = File.ReadAllText(FilePath).Trim().Split(';');
+                int value;
+                if (int.TryParse(parts[0], out value) && value >= 0 && value < Icons.Names.Length) Current = value;
+                if (parts.Length > 1 && int.TryParse(parts[1], out value)) Percent = Math.Min(160, Math.Max(70, value));
+            }
+            catch { }
+        }
+
+        public static void Save()
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(FilePath));
+                File.WriteAllText(FilePath, Current + ";" + Percent);
+            }
+            catch { }
+        }
+    }
     static class AppInfo
     {
         public static string Version
@@ -892,28 +932,152 @@ namespace ShotTool
     /// <summary>Иконка трея рисуется программно: красный круг со стрелкой.</summary>
     static class Icons
     {
-        public static Icon Create()
+        public static readonly string[] Names =
         {
-            Bitmap bmp = new Bitmap(32, 32);
-            using (Graphics g = Graphics.FromImage(bmp))
+            "Уголок кадра", "Фотокадр", "Горы", "Плёнка", "Монитор", "Стопка", "Диафрагма", "Ножницы"
+        };
+
+        static readonly Color TileColor = Color.FromArgb(140, 40, 40);   // #8C2828
+
+        /// <summary>Иконка трея: вариант из меню, отрисованный с запасом и уменьшенный.</summary>
+        public static Icon Create(int variant, int size, int percent)
+        {
+            int big = Math.Max(size, 16) * 3;
+            using (Bitmap canvas = new Bitmap(big, big))
             {
-                g.SmoothingMode = SmoothingMode.AntiAlias;
-                g.Clear(Color.Transparent);
-                g.FillEllipse(new SolidBrush(Color.FromArgb(214, 45, 45)), 1, 1, 30, 30);
-                using (Pen p = new Pen(Color.White, 2.4f))
+                using (Graphics g = Graphics.FromImage(canvas))
                 {
-                    p.StartCap = LineCap.Round;
-                    p.EndCap = LineCap.Round;
-                    g.DrawLine(p, 9, 22, 23, 10);
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Transparent);
+                    Draw(g, variant, big / 120f, Math.Max(50, percent) / 100f);
                 }
-                g.FillPolygon(Brushes.White, new Point[] {
-                    new Point(23, 10), new Point(18, 11), new Point(22, 15)
-                });
+
+                using (Bitmap small = new Bitmap(size, size))
+                {
+                    using (Graphics g = Graphics.FromImage(small))
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        g.DrawImage(canvas, 0, 0, size, size);
+                    }
+
+                    IntPtr handle = small.GetHicon();
+                    try
+                    {
+                        using (Icon temp = Icon.FromHandle(handle)) return (Icon)temp.Clone();
+                    }
+                    finally { Native.DestroyIcon(handle); }
+                }
             }
-            return Icon.FromHandle(bmp.GetHicon());
+        }
+
+        /// <summary>Рисует вариант в координатах 120×120 с масштабом s.</summary>
+        static void Draw(Graphics g, int variant, float s, float scale)
+        {
+            // Плитка без полей: занимает всё поле иконки.
+            using (Brush tile = new SolidBrush(TileColor))
+            using (GraphicsPath shape = Rounded.Rect(0, 0, 120 * s, 120 * s, 24 * s))
+            {
+                g.FillPath(tile, shape);
+            }
+
+            // Общий масштаб белого рисунка относительно центра плитки.
+            g.TranslateTransform(60 * s, 60 * s);
+            g.ScaleTransform(scale, scale);
+            g.TranslateTransform(-60 * s, -60 * s);
+
+            using (Pen white = new Pen(Color.White, 6 * s))
+            using (Pen thin = new Pen(Color.White, 5 * s))
+            using (Brush whiteBrush = new SolidBrush(Color.White))
+            {
+                white.StartCap = LineCap.Round;
+                white.EndCap = LineCap.Round;
+                white.LineJoin = LineJoin.Round;
+                thin.StartCap = LineCap.Round;
+                thin.EndCap = LineCap.Round;
+
+                switch (variant)
+                {
+                    case 0: // Уголок кадра
+                        g.DrawPath(white, Rounded.Rect(30 * s, 30 * s, 60 * s, 60 * s, 10 * s));
+                        using (Brush tile = new SolidBrush(TileColor))
+                            g.FillRectangle(tile, 74 * s, 74 * s, 24 * s, 24 * s);
+                        g.DrawPath(thin, Rounded.Rect(74 * s, 74 * s, 18 * s, 18 * s, 4 * s));
+                        break;
+
+                    case 1: // Фотокадр
+                        g.DrawPath(white, Rounded.Rect(28 * s, 34 * s, 64 * s, 54 * s, 9 * s));
+                        g.FillEllipse(whiteBrush, 40 * s, 46 * s, 12 * s, 12 * s);
+                        g.DrawLines(white, new PointF[]
+                        {
+                            new PointF(36 * s, 82 * s), new PointF(52 * s, 62 * s), new PointF(64 * s, 74 * s),
+                            new PointF(72 * s, 66 * s), new PointF(86 * s, 82 * s)
+                        });
+                        break;
+
+                    case 2: // Горы
+                        g.FillEllipse(whiteBrush, 70 * s, 32 * s, 16 * s, 16 * s);
+                        using (Brush snow = new SolidBrush(Color.White))
+                            g.FillPolygon(snow, new PointF[]
+                            {
+                                new PointF(24 * s, 88 * s), new PointF(46 * s, 52 * s), new PointF(62 * s, 74 * s),
+                                new PointF(74 * s, 60 * s), new PointF(98 * s, 88 * s)
+                            });
+                        break;
+
+                    case 3: // Плёнка
+                        g.DrawPath(thin, Rounded.Rect(42 * s, 36 * s, 36 * s, 48 * s, 4 * s));
+                        for (int y = 40; y <= 82; y += 14)
+                        {
+                            g.FillRectangle(whiteBrush, 24 * s, (y - 5) * s, 10 * s, 6 * s);
+                            g.FillRectangle(whiteBrush, 86 * s, (y - 5) * s, 10 * s, 6 * s);
+                        }
+                        break;
+
+                    case 4: // Монитор со стрелкой
+                        g.DrawPath(white, Rounded.Rect(26 * s, 32 * s, 68 * s, 46 * s, 8 * s));
+                        g.DrawLine(white, 60 * s, 78 * s, 60 * s, 88 * s);
+                        g.DrawLine(white, 46 * s, 90 * s, 74 * s, 90 * s);
+                        g.DrawLine(white, 60 * s, 44 * s, 60 * s, 64 * s);
+                        g.DrawLines(white, new PointF[]
+                        {
+                            new PointF(52 * s, 56 * s), new PointF(60 * s, 64 * s), new PointF(68 * s, 56 * s)
+                        });
+                        break;
+
+                    case 5: // Стопка
+                        using (Brush back = new SolidBrush(Color.FromArgb(130, Color.White)))
+                            g.FillPath(back, Rounded.Rect(30 * s, 30 * s, 52 * s, 52 * s, 9 * s));
+                        g.FillPath(whiteBrush, Rounded.Rect(44 * s, 44 * s, 50 * s, 50 * s, 9 * s));
+                        using (Brush tile = new SolidBrush(TileColor))
+                            g.FillPath(tile, Rounded.Rect(52 * s, 52 * s, 32 * s, 32 * s, 5 * s));
+                        break;
+
+                    case 6: // Диафрагма
+                        g.DrawEllipse(white, 30 * s, 30 * s, 60 * s, 60 * s);
+                        for (int i = 0; i < 6; i++)
+                        {
+                            double a = (i * 60 + 30) * Math.PI / 180.0;
+                            double b = a + 0.55;
+                            g.DrawLine(thin,
+                                (float)(60 + 28 * Math.Cos(a)) * s, (float)(60 + 28 * Math.Sin(a)) * s,
+                                (float)(60 + 12 * Math.Cos(b)) * s, (float)(60 + 12 * Math.Sin(b)) * s);
+                        }
+                        g.ResetTransform();
+                        break;
+
+                    case 7: // Ножницы
+                        g.DrawEllipse(thin, 33 * s, 75 * s, 18 * s, 18 * s);
+                        g.DrawEllipse(thin, 69 * s, 75 * s, 18 * s, 18 * s);
+                        g.DrawLine(white, 48 * s, 76 * s, 76 * s, 40 * s);
+                        g.DrawLine(white, 72 * s, 76 * s, 44 * s, 40 * s);
+                        g.FillEllipse(whiteBrush, 56 * s, 56 * s, 8 * s, 8 * s);
+                        break;
+                }
+                g.ResetTransform();
+            }
         }
     }
-
     /// <summary>Снимок всего экрана нашим процессом: без активации окон, меню и подсказки остаются в кадре.</summary>
     static class ScreenCapture
     {
@@ -1291,6 +1455,9 @@ namespace ShotTool
         MouseHook mouseHook;
         Form marshal;
         ContextMenuStrip menu;
+        DualListControl listControl;
+        TouchpadRaw touchpad;
+        const float TouchpadScale = 0.35f;   // пикселей на единицу координаты точпада
         readonly List<Form> openLists = new List<Form>();
         PreviewPopup preview;
         readonly object previewLock = new object();
@@ -1317,8 +1484,9 @@ namespace ShotTool
             hook.Tapped += delegate { TapReset(); };
             hook.Install();
 
+            IconStyle.Load();
             tray = new NotifyIcon();
-            tray.Icon = Icons.Create();
+            tray.Icon = Icons.Create(IconStyle.Current, Math.Max(16, SystemInformation.SmallIconSize.Width), IconStyle.Percent);
             tray.Text = "ShotTool " + AppInfo.Version;
 
             // Клики по иконке обрабатываем сами: NotifyIcon отдаёт MouseDown/MouseUp
@@ -1335,6 +1503,16 @@ namespace ShotTool
             hook.CommaPressed += delegate { ShotFullScreen(); };
             hook.PeriodPressed += delegate { CapturePageOfBrowser(); };
             mouseHook.Install();
+
+            // Сырой ввод точпада: двухпальцевый свайп по списку.
+            touchpad = new TouchpadRaw(Path.Combine(Path.GetTempPath(), "ShotTool.log"));
+            touchpad.TwoFingerMoved += delegate(int dx)
+            {
+                if (listControl == null || openLists.Count == 0) return;
+                listControl.ApplySwipeDelta((int)Math.Round(dx * TouchpadScale));
+            };
+            touchpad.TwoFingerEnded += delegate { if (listControl != null) listControl.EndSwipe(); };
+            touchpad.Start();
 
             preview = new PreviewPopup();
             IntPtr previewHandle = preview.Handle;   // создаём окно заранее
@@ -1766,6 +1944,15 @@ namespace ShotTool
                 else HidePreview();
             };
             control.Copy = delegate(string path) { CopyFileToClipboard(path); };
+            control.Delete = delegate(string path) { DeleteFile(path); };
+            control.DeleteSelected = delegate { DeleteSelectedFiles(); };
+            control.Reveal = delegate(string path) { RevealFile(path); };
+            // Временно: свайп-удаление только пишет в лог, файлы не трогаем.
+            control.SwipeDelete = delegate(string path)
+            {
+                Log.Write("swipe delete (dry-run): " + path);
+            };
+            control.SwipeCopy = delegate(string path) { CopyFileToClipboard(path, true); };
             control.Open = delegate(string path, bool fromLeft)
             {
                 try
@@ -1781,11 +1968,12 @@ namespace ShotTool
             };
             control.LeftHeaderClick = delegate { OpenFolderSelectNewest(ShareXInfo.ShotsDir); };
             control.RightHeaderClick = delegate { OpenFolderSelectNewest(ShareXInfo.DownloadsDir); };
+            listControl = control;
             control.Measure();
             Size target = control.Size;   // фиксируем до Dock=Fill
 
             // Безрамочное окно ровно по размеру контрола — без белых полей меню.
-            Form host = new Form();
+            ListHostForm host = new ListHostForm();
             host.FormBorderStyle = FormBorderStyle.None;
             host.StartPosition = FormStartPosition.Manual;
             host.ShowInTaskbar = false;
@@ -1837,6 +2025,106 @@ namespace ShotTool
             host.Location = new Point(posX, posY);
             host.Show();
         }
+        /// <summary>Открывает Проводник с выделением файла (долгое нажатие на строке).</summary>
+        void RevealFile(string path)
+        {
+            try { Process.Start("explorer.exe", "/select,\"" + path + "\""); }
+            catch (Exception ex) { Log.Write("reveal: " + ex.Message); }
+        }
+
+        /// <summary>Удаляет все отмеченные файлы (обе колонки) и обновляет списки.</summary>
+        void DeleteSelectedFiles()
+        {
+            if (listControl == null) return;
+
+            List<string> victims = new List<string>();
+            foreach (string file in listControl.Selected) victims.Add(file);
+
+            if (victims.Count == 0)
+            {
+                Notify("Ничего не выбрано");
+                return;
+            }
+
+            int deleted = 0;
+            foreach (string file in victims)
+            {
+                try
+                {
+                    File.SetAttributes(file, FileAttributes.Normal);
+                    File.Delete(file);
+                    if (!File.Exists(file))
+                    {
+                        deleted++;
+                        listControl.Selected.Remove(file);
+                        Log.Write("deleted: " + file);
+                    }
+                }
+                catch (Exception ex) { Log.Write("delete: " + ex.Message); }
+            }
+
+            if (deleted == 0)
+            {
+                Notify("Не удалось удалить");
+                return;
+            }
+
+            lock (previewLock)
+            {
+                foreach (string file in victims)
+                {
+                    Bitmap bmp;
+                    if (previewCache.TryGetValue(file, out bmp))
+                    {
+                        previewCache.Remove(file);
+                        previewStamp.Remove(file);
+                        if (bmp != null) bmp.Dispose();
+                    }
+                }
+            }
+
+            listControl.SetFiles(RecentFiles(ShareXInfo.ShotsDir, 10), RecentFiles(ShareXInfo.DownloadsDir, 10));
+        }
+        /// <summary>Удаляет файл с диска и плавно перестраивает оба списка.</summary>
+        void DeleteFile(string path)
+        {
+            try
+            {
+                File.SetAttributes(path, FileAttributes.Normal);
+                File.Delete(path);
+            }
+            catch (Exception ex)
+            {
+                Log.Write("delete: " + ex.Message);
+                Notify("Не удалось удалить: " + Path.GetFileName(path));
+                return;
+            }
+
+            if (File.Exists(path))
+            {
+                Notify("Не удалось удалить: " + Path.GetFileName(path));
+                return;
+            }
+
+            Log.Write("deleted: " + path);
+
+            // Убираем снимок из кэша превью.
+            lock (previewLock)
+            {
+                Bitmap bmp;
+                if (previewCache.TryGetValue(path, out bmp))
+                {
+                    previewCache.Remove(path);
+                    previewStamp.Remove(path);
+                    if (bmp != null) bmp.Dispose();
+                }
+            }
+
+            if (listControl != null)
+            {
+                listControl.SetFiles(RecentFiles(ShareXInfo.ShotsDir, 10), RecentFiles(ShareXInfo.DownloadsDir, 10));
+            }
+        }
         /// <summary>Открывает папку в Проводнике и выделяет самый свежий файл.</summary>
         void OpenFolderSelectNewest(string folder)
         {
@@ -1884,7 +2172,8 @@ namespace ShotTool
             Form f = new Form();
             f.Text = "Все переназначения — ShotTool";
             f.StartPosition = FormStartPosition.CenterScreen;
-            f.ClientSize = new Size(780, 560);
+            f.AutoScaleMode = AutoScaleMode.None;
+            f.Padding = new Padding(8);
             f.MinimizeBox = false;
             f.MaximizeBox = false;
 
@@ -1897,12 +2186,15 @@ namespace ShotTool
             grid.RowHeadersVisible = false;
             grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
             grid.MultiSelect = false;
+            grid.BackgroundColor = SystemColors.Window;
+            grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
             grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
+            grid.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
+            grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
             grid.Columns.Add("key", "Что нажимаем");
             grid.Columns.Add("act", "Что делает ShotTool");
             grid.Columns[0].FillWeight = 34;
             grid.Columns[1].FillWeight = 66;
-
             string[,] rows =
             {
                 { "F12 — короткое нажатие", "Отпускает зажатые модификаторы и снимает CapsLock" },
@@ -1927,8 +2219,29 @@ namespace ShotTool
             for (int i = 0; i < rows.GetLength(0); i++) grid.Rows.Add(rows[i, 0], rows[i, 1]);
 
             f.Controls.Add(grid);
+
+            Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
+            f.ClientSize = new Size(Math.Min(1200, wa.Width - 80), Math.Min(820, wa.Height - 80));
             f.ShowDialog();
         }
+        /// <summary>Переключает иконку трея, запоминает выбор и обновляет меню.</summary>
+        void SetIconStyle(int index)
+        {
+            IconStyle.Current = index;
+            IconStyle.Save();
+            tray.Icon = Icons.Create(index, Math.Max(16, SystemInformation.SmallIconSize.Width), IconStyle.Percent);
+            RebuildMenu();
+        }
+
+        /// <summary>Меняет размер белого рисунка у всех иконок и запоминает выбор.</summary>
+        void SetIconScale(int percent)
+        {
+            IconStyle.Percent = percent;
+            IconStyle.Save();
+            tray.Icon = Icons.Create(IconStyle.Current, Math.Max(16, SystemInformation.SmallIconSize.Width), IconStyle.Percent);
+            RebuildMenu();
+        }
+
         void RebuildMenu()
         {
             menu.Items.Clear();
@@ -1937,6 +2250,25 @@ namespace ShotTool
             menu.Items.Add("Снимок окна (Win+M)", null, delegate { ShotWindow(); });
             menu.Items.Add("Снимок страницы браузера (Win+.)", null, delegate { CapturePageOfBrowser(); });
             menu.Items.Add(new ToolStripSeparator());
+            ToolStripMenuItem iconMenu = new ToolStripMenuItem("Иконка");
+            for (int i = 0; i < Icons.Names.Length; i++)
+            {
+                int index = i;
+                ToolStripMenuItem item = new ToolStripMenuItem(Icons.Names[i], null, delegate { SetIconStyle(index); });
+                item.Checked = IconStyle.Current == index;
+                iconMenu.DropDownItems.Add(item);
+            }
+            iconMenu.DropDownItems.Add(new ToolStripSeparator());
+            ToolStripMenuItem sizeMenu = new ToolStripMenuItem("Размер рисунка");
+            foreach (int percent in new int[] { 90, 100, 110, 120, 130 })
+            {
+                int value = percent;
+                ToolStripMenuItem sizeItem = new ToolStripMenuItem(percent + " %", null, delegate { SetIconScale(value); });
+                sizeItem.Checked = IconStyle.Percent == percent;
+                sizeMenu.DropDownItems.Add(sizeItem);
+            }
+            iconMenu.DropDownItems.Add(sizeMenu);
+            menu.Items.Add(iconMenu);
             menu.Items.Add("Все переназначения клавиш", null, delegate { ShowRemaps(); });
             menu.Items.Add("Версия " + AppInfo.Version, null, delegate { OpenChangelog(); });
             menu.Items.Add(new ToolStripSeparator());
@@ -1947,6 +2279,11 @@ namespace ShotTool
         /// <summary>Кладёт файл в буфер обмена (как Ctrl+C по файлу в Проводнике).</summary>
         void CopyFileToClipboard(string path)
         {
+            CopyFileToClipboard(path, false);
+        }
+
+        void CopyFileToClipboard(string path, bool silent)
+        {
             if (marshal == null) return;
             marshal.BeginInvoke((Action)delegate
             {
@@ -1956,7 +2293,7 @@ namespace ShotTool
                     files.Add(path);
                     Clipboard.SetFileDropList(files);
                     Log.Write("clipboard file: " + path);
-                    Notify("Файл в буфере: " + Path.GetFileName(path));
+                    if (!silent) Notify("Файл в буфере: " + Path.GetFileName(path));
                 }
                 catch (Exception ex) { Log.Write("clipboard file: " + ex.Message); }
             });
@@ -2123,6 +2460,7 @@ namespace ShotTool
                 poll.Stop();
                 hook.Dispose();
                 if (mouseHook != null) mouseHook.Dispose();
+                if (touchpad != null) touchpad.Dispose();
                 tray.Visible = false;
                 tray.Dispose();
             }
