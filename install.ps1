@@ -1,4 +1,4 @@
-# Установка ShotTool: копирует exe в C:\Program Files\ShotTool и создаёт задачи Планировщика.
+﻿# Установка ShotTool: копирует exe в C:\Program Files\ShotTool и создаёт задачи Планировщика.
 # Запускается от администратора (при установке через Scoop — автоматически с UAC).
 [CmdletBinding()]
 param(

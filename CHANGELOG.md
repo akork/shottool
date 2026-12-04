@@ -3,6 +3,12 @@
 Все заметные изменения проекта. Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.9.1] - 2026-12-04
+
+### Fixed
+
+- `install.ps1` и `uninstall.ps1` сохранены в UTF-8 с BOM: PowerShell 5.1 читал их как ANSI,
+  кириллица в комментариях ломала разбор, и `post_install` падал с «Missing closing '}'».
 ## [1.9.0] - 2026-12-04
 
 ### Added
