@@ -570,6 +570,12 @@ namespace ShotTool
 
             return found;
         }
+        /// <summary>Открыт ли хоть один редактор ShareX.</summary>
+        public static bool AnyOpen()
+        {
+            return FindEditorWindow() != IntPtr.Zero;
+        }
+
         public static void ActivateCropSync()
         {
             // Каждый редактор открывается с панелями — для его окна запоминаем это отдельно.
@@ -1056,6 +1062,21 @@ namespace ShotTool
                                     Native.keybd_event(0x1B, 0x01, 0, IntPtr.Zero);
                                     Native.keybd_event(0x1B, 0x01, Native.KEYUP, IntPtr.Zero);
                                     Log.Write("editor closed");
+                                    return;
+                                }
+
+                                if (sendKey == 0x1B)
+                                {
+                                    // Первый Esc снимает активный инструмент/выделение, следующий закрывает
+                                    // редактор без сохранения. Доводим до закрытия одним жестом.
+                                    for (int attempt = 1; attempt <= 3; attempt++)
+                                    {
+                                        if (!Editor.AnyOpen()) { Log.Write("editor closed after esc x" + (attempt - 1)); break; }
+                                        Native.keybd_event(0x1B, 0x01, 0, IntPtr.Zero);
+                                        Native.keybd_event(0x1B, 0x01, Native.KEYUP, IntPtr.Zero);
+                                        Log.Write("gesture -> Esc #" + attempt);
+                                        System.Threading.Thread.Sleep(140);
+                                    }
                                     return;
                                 }
 
