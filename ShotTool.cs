@@ -2510,16 +2510,14 @@ namespace ShotTool
             list.Columns.Add("Клавиши / действие", 470);
             list.Columns.Add("Что происходит", 700);
 
-            AddInfoGroup(list, "Глобальные — InputHelper (клавиша настраивается) и Windows", new string[,]
+            AddInfoGroup(list, "Глобальные — команды InputHelper и сочетания Windows", new string[,]
             {
-                { "Тап назначенной клавиши", "Сброс зажатых модификаторов и CapsLock (команда reset)" },
-                { "Удержание назначенной клавиши", "Снимок всего экрана (команда fullscreen)" },
+                { "reset — команда от InputHelper", "Сброс зажатых модификаторов и CapsLock" },
+                { "fullscreen — команда от InputHelper", "Снимок всего экрана" },
                 { "Win+M или Ctrl+Alt+M", "Снимок активного окна без смены фокуса" },
                 { "Win+,", "Снимок всего экрана" },
                 { "Win+.", "Снимок страницы активного браузера" },
-                { "3 пальца вверх в VLC (Ctrl+Alt+Shift+F6)", "Выход из плеера" },
-                { "Касание 3 пальцами", "Ctrl+V — глобальная вставка (настроена в Windows)" },
-                { "Fn+клавиша (HONOR)", "Событие Fn пропускается, действие не назначено" }
+                { "Ctrl+Alt+Shift+F6 в окне VLC", "Выход из плеера (шлёт Ctrl+Q)" }
             });
 
             AddInfoGroup(list, "Редактор ShareX — патч ShareX.ImageEditor", new string[,]
@@ -2532,7 +2530,7 @@ namespace ShotTool
                 { "3 пальца вниз (Ctrl+Alt+Shift+F7)", "Сохранить, как Enter (Continue)" }
             });
 
-            AddInfoGroup(list, "ShotTool — иконка в трее и два списка", new string[,]
+            AddInfoGroup(list, "ShotTool — иконка в трее и списки", new string[,]
             {
                 { "Левый клик по иконке", "Окно с колонками «Скриншоты», «Загрузки» и «Claude»" },
                 { "Правый клик по иконке", "Меню: снимки, иконка, версия, Info, перезапуск, выход" },
