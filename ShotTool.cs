@@ -558,7 +558,7 @@ namespace ShotTool
 
             return found;
         }
-        public static void ActivateCropSync()
+        public static void FocusEditorWhenOpen()
         {
             System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
             DateTime end = DateTime.Now.AddSeconds(10);
@@ -586,17 +586,17 @@ namespace ShotTool
             Log.Write("sharex editor not found for crop shortcut");
         }
 
-        /// <summary>После снимка ждём окно редактора и включаем обрезку в фоне.</summary>
-        /// <summary>Открывает файл в ShareX и включает кроп со скрытием панелей.</summary>
+        /// <summary>Открывает файл в ShareX и выводит редактор на передний план, когда он появится.</summary>
+        /// <summary>Открывает файл в ShareX (редактор патчен: обрезка и без панелей).</summary>
         public static void OpenFileInEditor(string file)
         {
             Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + file + "\"");
             LastOpenedAt = DateTime.Now;
-            ActivateCropWhenEditorOpens();
+            FocusEditorWhenOpens();
         }
-        public static void ActivateCropWhenEditorOpens()
+        public static void FocusEditorWhenOpens()
         {
-            System.Threading.ThreadPool.QueueUserWorkItem(delegate { ActivateCropSync(); });
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate { FocusEditorWhenOpen(); });
         }
     }
 
@@ -789,7 +789,7 @@ namespace ShotTool
                                 // ShareX уже работает: шлём сочетание, пока физическая Win ещё зажата.
                                 if (winDown) ShareXKeys.SendWindowWinFast();
                                 else ShareXKeys.SendWindowFast();
-                                Editor.ActivateCropWhenEditorOpens();
+                                Editor.FocusEditorWhenOpens();
                             }
                             else
                             {
@@ -800,7 +800,7 @@ namespace ShotTool
                                     ShareXKeys.EnsureRunning();
                                     ShareXKeys.EnsureModifiersReleased();
                                     ShareXKeys.Send(0x78);
-                                    Editor.ActivateCropWhenEditorOpens();
+                                    Editor.FocusEditorWhenOpens();
                                 });
                             }
                         }
@@ -1747,12 +1747,12 @@ namespace ShotTool
                 // Запасной путь — через ShareX.
                 ShareXKeys.EnsureRunning();
                 ShareXKeys.Send(0x79);
-                Editor.ActivateCropWhenEditorOpens();
+                Editor.FocusEditorWhenOpens();
             });
         }
 
-        /// <summary>Короткий тап F12: отпускаем залипшие модификаторы и гасим CapsLock.</summary>
-        void TapReset()
+        /// <summary>Команда reset: отпускаем залипшие модификаторы и гасим CapsLock.</summary>
+        void ResetModifiers()
         {
             List<string> released = ModKeys.ReleaseAll();
             bool caps = ModKeys.ReleaseCapsLock();
@@ -1765,7 +1765,7 @@ namespace ShotTool
                 if (caps) msg += (msg.Length > 0 ? " | " : "") + "CapsLock off";
             }
 
-            Log.Write("f12 tap: " + msg);
+            Log.Write("reset: " + msg);
             if (marshal != null) marshal.BeginInvoke((Action)delegate { Notify(msg); });
         }
         /// <summary>Похоже ли окно на браузер; proc и cls — для лога и сообщения.</summary>
@@ -1827,7 +1827,7 @@ namespace ShotTool
             {
                 case CommandNames.FullScreen: ShotFullScreen(); break;
                 case CommandNames.Page: CapturePageOfBrowser(); break;
-                case CommandNames.F12Tap: TapReset(); break;
+                case CommandNames.Reset: ResetModifiers(); break;
                 case CommandNames.ListClose: CloseRecentList(); break;
                 case CommandNames.VlcQuit: System.Threading.ThreadPool.QueueUserWorkItem(delegate { Vlc.Quit(); }); break;
                 case CommandNames.Ping: break;
@@ -1876,7 +1876,7 @@ namespace ShotTool
                 ShareXKeys.EnsureRunning();
                 ShareXKeys.EnsureModifiersReleased();
                 ShareXKeys.Send(0x78);              // Ctrl+Alt+Shift+F9
-                Editor.ActivateCropWhenEditorOpens();
+                Editor.FocusEditorWhenOpens();
             });
         }
 
@@ -2574,16 +2574,23 @@ namespace ShotTool
         }
         /// <summary>Собирает меню заново: пять последних снимков идут отдельной секцией.</summary>
         /// <summary>Таблица всех переназначений клавиш, жестов и кликов.</summary>
-        /// <summary>Окно «Все переназначения»: глобальные, редактор ShareX и действия в ShotTool.</summary>
-        void ShowRemaps()
+        /// <summary>Окно Info: версия, назначения клавиш (глобальные, редактор) и действия ShotTool.</summary>
+        void ShowInfo()
         {
             Form f = new Form();
-            f.Text = "Все переназначения — ShotTool";
+            f.Text = "Info — ShotTool";
             f.StartPosition = FormStartPosition.CenterScreen;
             f.AutoScaleMode = AutoScaleMode.None;
             f.Padding = new Padding(8);
             f.MinimizeBox = false;
             f.MaximizeBox = false;
+
+            Label title = new Label();
+            title.Text = "ShotTool " + AppInfo.Version;
+            title.Dock = DockStyle.Top;
+            title.Height = 30;
+            title.TextAlign = ContentAlignment.MiddleLeft;
+            title.Font = new Font(f.Font.FontFamily, f.Font.SizeInPoints + 2f, FontStyle.Bold);
 
             ListView list = new ListView();
             list.Dock = DockStyle.Fill;
@@ -2592,23 +2599,23 @@ namespace ShotTool
             list.GridLines = true;
             list.ShowGroups = true;
             list.HeaderStyle = ColumnHeaderStyle.Nonclickable;
-            list.Columns.Add("Клавиши / действие", 460);
+            list.Columns.Add("Клавиши / действие", 470);
             list.Columns.Add("Что происходит", 700);
 
-            AddRemapGroup(list, "Глобальные — работают в любом приложении", new string[,]
+            AddInfoGroup(list, "Глобальные — InputHelper (клавиша настраивается) и Windows", new string[,]
             {
-                { "F12 — короткое нажатие", "Сброс зажатых модификаторов и CapsLock (через InputHelper)" },
-                { "F12 — удержание ~0.9 с", "Снимок всего экрана (через InputHelper)" },
+                { "Тап назначенной клавиши", "Сброс зажатых модификаторов и CapsLock (команда reset)" },
+                { "Удержание назначенной клавиши", "Снимок всего экрана (команда fullscreen)" },
                 { "Win+M или Ctrl+Alt+M", "Снимок активного окна без смены фокуса" },
                 { "Win+,", "Снимок всего экрана" },
                 { "Win+.", "Снимок страницы активного браузера" },
-                { "Тачпад: 3 пальца вниз (Ctrl+Alt+Shift+F7)", "Сохранить в редакторе ShareX (Enter)" },
-                { "Тачпад: 3 пальца вверх (Ctrl+Alt+Shift+F6)", "Закрыть редактор без сохранения; в VLC — выход" },
-                { "Тачпад: касание 3 пальцами", "Ctrl+V — глобальная вставка (настроена в Windows)" },
+                { "3 пальца вниз (Ctrl+Alt+Shift+F7)", "Сохранить в редакторе ShareX (Enter)" },
+                { "3 пальца вверх (Ctrl+Alt+Shift+F6)", "Закрыть редактор без сохранения; в VLC — выход" },
+                { "Касание 3 пальцами", "Ctrl+V — глобальная вставка (настроена в Windows)" },
                 { "Fn+клавиша (HONOR)", "Событие Fn пропускается, действие не назначено" }
             });
 
-            AddRemapGroup(list, "Редактор ShareX — патч ShareX.ImageEditor", new string[,]
+            AddInfoGroup(list, "Редактор ShareX — патч ShareX.ImageEditor", new string[,]
             {
                 { "Открытие редактора", "Сразу выбран инструмент обрезки, панели скрыты" },
                 { "K", "Принудительно скрыть панели и выбрать обрезку" },
@@ -2618,10 +2625,10 @@ namespace ShotTool
                 { "3 пальца вниз", "Сохранить (Enter)" }
             });
 
-            AddRemapGroup(list, "ShotTool — иконка в трее и два списка", new string[,]
+            AddInfoGroup(list, "ShotTool — иконка в трее и два списка", new string[,]
             {
                 { "Левый клик по иконке", "Окно с колонками «Скриншоты», «Загрузки» и «Claude»" },
-                { "Правый клик по иконке", "Контекстное меню: снимки, рамка, иконка, переназначения, перезапуск, выход" },
+                { "Правый клик по иконке", "Меню: снимки, иконка, версия, Info, перезапуск, выход" },
                 { "Клик по файлу", "Изображения — ShareX, видео — приложение по умолчанию" },
                 { "Удержание на файле (кнопка точпада)", "Открыть Проводник с выделением файла" },
                 { "Тап + второй тап с удержанием", "Терминал в папке файла и имя файла в буфер" },
@@ -2635,14 +2642,15 @@ namespace ShotTool
             });
 
             f.Controls.Add(list);
+            f.Controls.Add(title);
 
             Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
-            f.ClientSize = new Size(Math.Min(1200, wa.Width - 80), Math.Min(780, wa.Height - 80));
+            f.ClientSize = new Size(Math.Min(1200, wa.Width - 80), Math.Min(800, wa.Height - 80));
             f.ShowDialog();
         }
 
         /// <summary>Добавляет секцию с строками «клавиша — действие».</summary>
-        static void AddRemapGroup(ListView list, string title, string[,] rows)
+        static void AddInfoGroup(ListView list, string title, string[,] rows)
         {
             ListViewGroup group = new ListViewGroup(title);
             list.Groups.Add(group);
@@ -2716,7 +2724,7 @@ namespace ShotTool
         {
             menu.Items.Clear();
 
-            menu.Items.Add("Снимок всего экрана (Win+, / F12)", null, delegate { ShotFullScreen(); });
+            menu.Items.Add("Снимок всего экрана (Win+,)", null, delegate { ShotFullScreen(); });
             menu.Items.Add("Снимок окна (Win+M)", null, delegate { ShotWindow(); });
             menu.Items.Add("Снимок страницы браузера (Win+.)", null, delegate { CapturePageOfBrowser(); });
             menu.Items.Add(new ToolStripSeparator());
@@ -2739,9 +2747,9 @@ namespace ShotTool
             }
             iconMenu.DropDownItems.Add(sizeMenu);
             menu.Items.Add(iconMenu);
-            menu.Items.Add("Все переназначения клавиш", null, delegate { ShowRemaps(); });
             menu.Items.Add("Версия " + AppInfo.Version, null, delegate { OpenChangelog(); });
             menu.Items.Add(new ToolStripSeparator());
+            menu.Items.Add("Info", null, delegate { ShowInfo(); });
             menu.Items.Add("Перезапуск", null, delegate { RestartApp(); });
             menu.Items.Add("Перезапуск Kanata", null, delegate { System.Threading.ThreadPool.QueueUserWorkItem(delegate { RestartKanata(false); }); });
             menu.Items.Add("Выход", null, delegate { ExitThread(); });
@@ -2948,8 +2956,8 @@ namespace ShotTool
         [STAThread]
         static void Main(string[] args)
         {
-            // Режим по требованию (например, удержание F12 в AHK):
-            // снимок всего экрана через ShareX и включение обрезки, без трея и хука.
+            // Режим по требованию (например, удержание клавиши в InputHelper):
+            // снимок всего экрана и открытие редактора, без трея и хука.
             if (args.Length > 0 && string.Equals(args[0], "--fullshot", StringComparison.OrdinalIgnoreCase))
             {
                 string file, error;
@@ -2959,7 +2967,7 @@ namespace ShotTool
                     try
                     {
                         Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + file + "\"");
-                        Editor.ActivateCropSync();
+                        Editor.FocusEditorWhenOpen();
                     }
                     catch { }
                 }

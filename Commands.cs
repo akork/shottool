@@ -4,9 +4,9 @@
 // Те же команды можно послать снаружи через именованный пайп \\.\pipe\ShotTool.command —
 // это готовый контракт для InputHelper: одна строка на команду, ответ "ok".
 //
-//   fullscreen        — снимок всего экрана (как удержание F12 / Win+,)
+//   fullscreen        — снимок всего экрана (как удержание назначенной клавиши / Win+,)
 //   page              — снимок страницы активного браузера (Win+.)
-//   f12.tap           — короткое нажатие F12: сброс модификаторов и CapsLock
+//   reset             — сброс зажатых модификаторов и CapsLock (короткое нажатие назначенной клавиши)
 //   editor.crop       — в редакторе ShareX: обрезка + скрыть панели (K)
 //   editor.freehand   — в редакторе ShareX: кисть + показать панели (J)
 //   editor.undo       — в редакторе ShareX: Ctrl+Z (; или клавиша Меню)
@@ -29,7 +29,7 @@ namespace ShotTool
     {
         public const string FullScreen = "fullscreen";
         public const string Page = "page";
-        public const string F12Tap = "f12.tap";
+        public const string Reset = "reset";
         public const string ListClose = "list.close";
         public const string VlcQuit = "vlc.quit";
         public const string Ping = "ping";

@@ -3,6 +3,19 @@
 Все заметные изменения проекта. Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.9.8] - 2026-12-05
+
+### Changed
+
+- Интерфейс команд больше не привязан к F12: `f12.tap` переименован в `reset`
+  (действие — сброс модификаторов и CapsLock; клавишу назначает InputHelper).
+- Переименования в коде по смыслу: `TapReset` → `ResetModifiers`,
+  `ActivateCropSync`/`ActivateCropWhenEditorOpens` → `FocusEditorWhenOpen`/`FocusEditorWhenOpens`
+  (ShotTool только фокусирует редактор, обрезку включает патч ShareX).
+- Пункт меню «Все переназначения клавиш» заменён на **Info** в нижней секции:
+  версия и таблица назначений тремя секциями (глобальные, редактор ShareX, ShotTool).
+  В глобальной секции клавиша не называется F12 — указано, что она настраивается в InputHelper.
+- Обновлены README и комментарии под новые имена.
 ## [1.9.7] - 2026-12-05
 
 ### Changed
