@@ -2546,7 +2546,52 @@ namespace ShotTool
                 { "Esc или клик мимо списка", "Закрыть список" }
             });
 
-            f.Controls.Add(list);
+            Label sourcesLabel = new Label();
+            sourcesLabel.Text = "Исходники (размер, строк, назначение)";
+            sourcesLabel.Dock = DockStyle.Fill;
+            sourcesLabel.TextAlign = ContentAlignment.MiddleLeft;
+            sourcesLabel.Font = new Font(f.Font, FontStyle.Bold);
+
+            TreeView tree = new TreeView();
+            tree.Dock = DockStyle.Fill;
+            tree.ShowLines = true;
+            tree.HideSelection = false;
+            TreeNode rootNode = tree.Nodes.Add("ShotTool");
+            Dictionary<string, TreeNode> folders = new Dictionary<string, TreeNode>();
+            foreach (string row in ReadSources())
+            {
+                string[] parts = row.Split('|');
+                if (parts.Length < 4) continue;
+
+                string folder = Path.GetDirectoryName(parts[0]);
+                TreeNode parent = rootNode;
+                if (!string.IsNullOrEmpty(folder))
+                {
+                    TreeNode folderNode;
+                    if (!folders.TryGetValue(folder, out folderNode))
+                    {
+                        folderNode = rootNode.Nodes.Add(folder);
+                        folders[folder] = folderNode;
+                    }
+                    parent = folderNode;
+                }
+                string size = parts[2] == "-" ? "бинарный" : parts[2] + " строк";
+                parent.Nodes.Add(Path.GetFileName(parts[0]) + " — " + parts[1] + " КБ (" + size + ") — " + parts[3]);
+            }
+            rootNode.ExpandAll();
+
+            TableLayoutPanel layout = new TableLayoutPanel();
+            layout.Dock = DockStyle.Fill;
+            layout.ColumnCount = 1;
+            layout.RowCount = 3;
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 52f));
+            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26f));
+            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 48f));
+            layout.Controls.Add(list, 0, 0);
+            layout.Controls.Add(sourcesLabel, 0, 1);
+            layout.Controls.Add(tree, 0, 2);
+
+            f.Controls.Add(layout);
             f.Controls.Add(title);
 
             Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
@@ -2566,6 +2611,25 @@ namespace ShotTool
                 item.Group = group;
                 list.Items.Add(item);
             }
+        }
+        /// <summary>Читает вшитый при сборке список исходников (путь|КБ|строк|описание).</summary>
+        static List<string> ReadSources()
+        {
+            List<string> rows = new List<string>();
+            try
+            {
+                using (Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream("Sources.txt"))
+                using (StreamReader reader = new StreamReader(stream))
+                {
+                    string line;
+                    while ((line = reader.ReadLine()) != null)
+                    {
+                        if (line.Trim().Length > 0) rows.Add(line.Trim());
+                    }
+                }
+            }
+            catch { }
+            return rows;
         }
         /// <summary>Переключает иконку трея, запоминает выбор и обновляет меню.</summary>
         void SetIconStyle(int index)

@@ -20,6 +20,33 @@ $asm = Join-Path $pkg 'AssemblyInfo.cs'
 "[assembly: System.Reflection.AssemblyInformationalVersion(`"$display`")]" |
     Set-Content $asm -Encoding utf8
 
+# Список исходников для окна Info: путь|КБ|строк|описание. Вшивается в exe ресурсом.
+$sourceList = @(
+    @{ path = 'ShotTool.cs'; desc = 'Трей, хуки ввода, снимки, меню, окно Info' },
+    @{ path = 'DualList.cs'; desc = 'Многоколоночный список: превью, выбор, свайпы' },
+    @{ path = 'Touchpad.cs'; desc = 'Сырой ввод точпада через Raw Input' },
+    @{ path = 'Commands.cs'; desc = 'Интерфейс команд: пайп и файловая очередь' },
+    @{ path = 'ShareXPatch.cs'; desc = 'Проверка и наложение патча ShareX' },
+    @{ path = 'build.ps1'; desc = 'Сборка, zip, манифест Scoop' },
+    @{ path = 'install.ps1'; desc = 'Установка в Program Files и задачи Планировщика' },
+    @{ path = 'uninstall.ps1'; desc = 'Удаление приложения и задач' },
+    @{ path = 'deploy.ps1'; desc = 'Развёртывание новой сборки без UAC' },
+    @{ path = 'ShotTool.manifest'; desc = 'Манифест совместимости и DPI' },
+    @{ path = 'ShotTool.ico'; desc = 'Иконка приложения (9 размеров)' },
+    @{ path = 'bucket/shottool.json'; desc = 'Манифест Scoop' },
+    @{ path = 'README.md'; desc = 'Документация' },
+    @{ path = 'CHANGELOG.md'; desc = 'История версий' }
+)
+$sourceLines = foreach ($s in $sourceList) {
+    $full = Join-Path $root $s.path
+    if (-not (Test-Path $full)) { continue }
+    $kb = [math]::Round((Get-Item $full).Length / 1KB, 1)
+    $ext = [IO.Path]::GetExtension($s.path).ToLowerInvariant()
+    $lc = if ($ext -in '.ico', '.png', '.dll', '.exe') { "-" } else { (Get-Content $full -ErrorAction SilentlyContinue | Measure-Object).Count }
+    "$($s.path)|$kb|$lc|$($s.desc)"
+}
+$sourceFile = Join-Path $pkg 'Sources.txt'
+$sourceLines | Set-Content $sourceFile -Encoding utf8
 # Сборка через штатный компилятор .NET Framework (есть в любой Windows).
 # UIAutomationClient/Types и WindowsBase нужны для снимка области страницы браузера.
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
@@ -33,9 +60,10 @@ foreach ($dll in @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase')) {
 }
 $manifest = Join-Path $root 'ShotTool.manifest'
 & $csc /nologo /target:winexe /out:"$pkg\ShotTool.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll `
-    /win32manifest:$manifest /win32icon:"$root\ShotTool.ico" /resource:"$root\ShotTool.ico" @uiaRefs (Join-Path $root 'ShotTool.cs') (Join-Path $root 'DualList.cs') (Join-Path $root 'Touchpad.cs') (Join-Path $root 'Commands.cs') (Join-Path $root 'ShareXPatch.cs') $asm
+    /win32manifest:$manifest /win32icon:"$root\ShotTool.ico" /resource:"$root\ShotTool.ico" /resource:"$sourceFile" @uiaRefs (Join-Path $root 'ShotTool.cs') (Join-Path $root 'DualList.cs') (Join-Path $root 'Touchpad.cs') (Join-Path $root 'Commands.cs') (Join-Path $root 'ShareXPatch.cs') $asm
 if ($LASTEXITCODE -ne 0) { throw "compile failed: $LASTEXITCODE" }
 Remove-Item $asm -Force
+Remove-Item $sourceFile -Force -ErrorAction SilentlyContinue
 
 Copy-Item (Join-Path $root 'install.ps1') $pkg
 # Патченный редактор ShareX едет вместе с ShotTool.
