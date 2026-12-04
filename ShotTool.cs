@@ -1033,6 +1033,12 @@ namespace ShotTool
                     bool gshift = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
                     if (gctrl && galt && gshift && Editor.IsShareXEditorActive())
                     {
+                        // Патченный редактор сам закрывается по Ctrl+Alt+Shift+F6 (без сохранения).
+                        if (k.vkCode == 0x75 && Editor.Patched)
+                        {
+                            return Native.CallNextHookEx(handle, nCode, wParam, lParam);
+                        }
+
                         if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastGesture).TotalMilliseconds > 200)
                         {
                             lastGesture = DateTime.Now;
