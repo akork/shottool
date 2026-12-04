@@ -1,10 +1,10 @@
 {
-  "version": "1.9.0",
+  "version": "1.9.1",
   "description": "Tray helper for HONOR laptops: screenshots of screen/window/browser page, lists of recent screenshots, downloads and Claude files, touchpad swipes and ShareX editor shortcuts. Installs a patched ShareX editor (opens in crop mode without toolbars).",
   "homepage": "https://github.com/akork/shottool",
   "license": "MIT",
-  "url": "https://github.com/akork/shottool/releases/download/v1.9.0/ShotTool-1.9.0.zip",
-  "hash": "sha256:eaec176a523117cd9094dc0bc1a594b5443ae63937a2db494f32ce4eb0fe8151",
+  "url": "https://github.com/akork/shottool/releases/download/v1.9.1/ShotTool-1.9.1.zip",
+  "hash": "sha256:c4864ab6a5be374f230b8bda3cbc11ea8492563ddb6b8c3889a5346735d30e93",
   "post_install": [
     "$p = Start-Process -FilePath \"$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -Verb RunAs -Wait -PassThru -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',\"$dir\\install.ps1\",'-Source',\"$dir\\ShotTool.exe\"); if ($p.ExitCode -ne 0) { throw \"install.ps1 failed: $($p.ExitCode)\" }"
   ],
