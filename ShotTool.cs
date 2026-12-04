@@ -13,7 +13,7 @@
 //  4. В редакторе ShareX: K — обрезка и скрыть панели, J — кисть и показать панели,
 //     ; или клавиша Меню — отмена (Ctrl+Z). Порядок хуков: Kanata перезапускается
 //     последней, чтобы обрабатывать клавиши раньше нас.
-//  5. Левый клик по иконке — окно с двумя колонками «Скриншоты» и «Загрузки»
+//  5. Левый клик по иконке — окно с тремя колонками: «Скриншоты», «Загрузки» и «Claude»
 //     (модуль DualList.cs): превью, возраст файла, мультивыбор, перетаскивание,
 //     удержание — Проводник, тап с удержанием — терминал, свайпы двумя пальцами.
 //  6. Правое меню: снимки, рамка, иконка, таблица переназначений, версия, перезапуск,
@@ -88,6 +88,8 @@ namespace ShotTool
         public const int WM_LBUTTONDOWN = 0x0201;
         public const int WM_LBUTTONUP = 0x0202;
         public const int WM_RBUTTONDOWN = 0x0204;
+        public const int WM_MBUTTONDOWN = 0x0207;
+        public const int WM_XBUTTONDOWN = 0x020B;
 
         [StructLayout(LayoutKind.Sequential)]
         public struct POINT
@@ -776,11 +778,14 @@ namespace ShotTool
             catch { }
         }
 
-        public event EventHandler Pressed;   // удержание F12
-        public event EventHandler Tapped;    // короткое нажатие F12
-        public event Action EscapePressed;   // Esc (для закрытия списка)
-        public event EventHandler CommaPressed;   // Win+,
-        public event EventHandler PeriodPressed;  // Win+.
+        /// <summary>Команда слою действий; имена — в CommandNames.</summary>
+        public event Action<string> Command;
+
+        void Emit(string command)
+        {
+            Action<string> handler = Command;
+            if (handler != null) handler(command);
+        }
 
         IntPtr handle = IntPtr.Zero;
         Native.HookProc proc;
@@ -817,10 +822,10 @@ namespace ShotTool
             if (nCode >= 0)
             {
                 Native.KBDLLHOOKSTRUCT k = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
+                if ((k.flags & 0x10) != 0) return Native.CallNextHookEx(handle, nCode, wParam, lParam); // инъекции не обрабатываем
                 if (k.vkCode == 0x1B && wParam.ToInt32() == Native.WM_KEYDOWN)
                 {
-                    Action esc = EscapePressed;
-                    if (esc != null) esc();
+                    Emit(CommandNames.ListClose);
                 }
 
 
@@ -850,8 +855,7 @@ namespace ShotTool
                             {
                                 f12Fired = true;
                                 Log.Write("f12 hold");
-                                EventHandler h = Pressed;
-                                if (h != null) h(this, EventArgs.Empty);
+                                Emit(CommandNames.FullScreen);
                             }
                         });
                     }
@@ -861,8 +865,7 @@ namespace ShotTool
                         if (!f12Fired)
                         {
                             f12Fired = true;
-                            EventHandler t = Tapped;
-                            if (t != null) t(this, EventArgs.Empty);
+                            Emit(CommandNames.F12Tap);
                         }
                     }
                     return (IntPtr)1;   // F12 больше никто не должен получать
@@ -917,7 +920,7 @@ namespace ShotTool
                         if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastSemicolon).TotalMilliseconds > 200)
                         {
                             lastSemicolon = DateTime.Now;
-                            Editor.SendCtrlZ();
+                            Emit(CommandNames.EditorUndo);
                         }
                         return (IntPtr)1;
                     }
@@ -934,7 +937,7 @@ namespace ShotTool
                         if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastJ).TotalMilliseconds > 300)
                         {
                             lastJ = DateTime.Now;
-                            Editor.FreehandAndShow();
+                            Emit(CommandNames.EditorFreehand);
                         }
                         return (IntPtr)1;
                     }
@@ -951,7 +954,7 @@ namespace ShotTool
                         if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastK).TotalMilliseconds > 300)
                         {
                             lastK = DateTime.Now;
-                            Editor.CropAndHide();
+                            Emit(CommandNames.EditorCrop);
                         }
                         return (IntPtr)1;   // K не отдаём редактору
                     }
@@ -976,13 +979,11 @@ namespace ShotTool
 
                             if (k.vkCode == 0xBC)
                             {
-                                EventHandler h = CommaPressed;
-                                if (h != null) h(this, EventArgs.Empty);
+                                Emit(CommandNames.FullScreen);
                             }
                             else
                             {
-                                EventHandler h = PeriodPressed;
-                                if (h != null) h(this, EventArgs.Empty);
+                                Emit(CommandNames.Page);
                             }
                             System.Threading.ThreadPool.QueueUserWorkItem(delegate { CloseStartMenuIfOpened(); });
                         }
@@ -1044,7 +1045,7 @@ namespace ShotTool
                         if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastGesture).TotalMilliseconds > 200)
                         {
                             lastGesture = DateTime.Now;
-                            System.Threading.ThreadPool.QueueUserWorkItem(delegate { Vlc.Quit(); });
+                            Emit(CommandNames.VlcQuit);
                         }
                         return (IntPtr)1;
                     }
@@ -1053,7 +1054,7 @@ namespace ShotTool
                 // --- Клавиша Меню в редакторе ShareX = отмена (Ctrl+Z) ---
                 if (k.scanCode == 0x5D && Editor.IsShareXEditorActive())
                 {
-                    if (wParam.ToInt32() == Native.WM_KEYDOWN) Editor.SendCtrlZ();
+                    if (wParam.ToInt32() == Native.WM_KEYDOWN) Emit(CommandNames.EditorUndo);
                     return (IntPtr)1;
                 }
             }
@@ -1079,6 +1080,7 @@ namespace ShotTool
         public event Action<Point> LeftDown;
         public event Action LeftUp;
         public event Action RightDown;
+        public event Action<Point> ButtonDown;
 
         IntPtr handle;
         Native.HookProc proc;
@@ -1110,18 +1112,31 @@ namespace ShotTool
                     if (wParam == (IntPtr)Native.WM_LBUTTONDOWN)
                     {
                         Native.MSLLHOOKSTRUCT s = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
+                        Point p = new Point(s.pt.X, s.pt.Y);
                         Action<Point> d = LeftDown;
-                        if (d != null) d(new Point(s.pt.X, s.pt.Y));
+                        if (d != null) d(p);
+                        Action<Point> any = ButtonDown;
+                        if (any != null) any(p);
                     }
                     else if (wParam == (IntPtr)Native.WM_LBUTTONUP)
                     {
                         Action u = LeftUp;
                         if (u != null) u();
                     }
+                    else if (wParam == (IntPtr)Native.WM_MBUTTONDOWN || wParam == (IntPtr)Native.WM_XBUTTONDOWN)
+                    {
+                        Native.MSLLHOOKSTRUCT ms = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
+                        Action<Point> anyBtn = ButtonDown;
+                        if (anyBtn != null) anyBtn(new Point(ms.pt.X, ms.pt.Y));
+                    }
                     else if (wParam == (IntPtr)Native.WM_RBUTTONDOWN)
                     {
                         Action r = RightDown;
                         if (r != null) r();
+
+                        Native.MSLLHOOKSTRUCT rs = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
+                        Action<Point> anyR = ButtonDown;
+                        if (anyR != null) anyR(new Point(rs.pt.X, rs.pt.Y));
                     }
                 }
             }
@@ -1666,7 +1681,17 @@ namespace ShotTool
         Form marshal;
         ContextMenuStrip menu;
         DualListControl listControl;
+        DateTime lastListOpen = DateTime.MinValue;
+        DateTime lastLongPressAt = DateTime.MinValue;
         System.Windows.Forms.Timer hookWatch;
+        CommandServer commandServer;
+        System.Windows.Forms.Timer commandPoll;
+
+        /// <summary>Папка файловой очереди команд: сюда может писать и обычный процесс.</summary>
+        static string CommandFolder
+        {
+            get { return Path.Combine(Path.GetTempPath(), "ShotTool", "commands"); }
+        }
         TouchpadRaw touchpad;
         const float TouchpadScale = 0.35f;   // пикселей на единицу координаты точпада
         readonly List<Form> openLists = new List<Form>();
@@ -1691,13 +1716,32 @@ namespace ShotTool
             }
             catch { }
             hook = new HookManager();
-            hook.Pressed += delegate { ShotFullScreen(); };
-            hook.Tapped += delegate { TapReset(); };
+            hook.Command += HandleCommand;
             hook.Install();
+
+            // Внешний интерфейс: те же команды можно послать через пайп (для InputHelper).
+            commandServer = new CommandServer();
+            commandServer.Handler = HandleCommand;
+            commandServer.Start();
+            Log.Write("command server started: \\\\.\\pipe\\" + CommandServer.PipeName);
+
+            // Вторая дверь: файловая очередь в %TEMP% (доступна процессам без повышения прав).
+            Directory.CreateDirectory(CommandFolder);
+            commandPoll = new System.Windows.Forms.Timer();
+            commandPoll.Interval = 120;
+            commandPoll.Tick += delegate { PollCommands(); };
+            commandPoll.Start();
 
             IconStyle.Load();
             tray = new NotifyIcon();
             tray.Icon = Icons.Create(IconStyle.Current, Math.Max(16, SystemInformation.SmallIconSize.Width), IconStyle.Percent);
+            // Резервный путь: если глобальный хук мыши не отработал, клик всё равно откроет списки.
+            tray.MouseClick += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                if ((DateTime.Now - lastLongPressAt).TotalMilliseconds < 700) return;
+                ShowLists();
+            };
             tray.Text = "ShotTool " + AppInfo.Version;
 
             // Клики по иконке обрабатываем сами: NotifyIcon отдаёт MouseDown/MouseUp
@@ -1710,9 +1754,15 @@ namespace ShotTool
             mouseHook.LeftDown += delegate(Point pt) { OnPhysicalDown(pt); };
             mouseHook.LeftUp += delegate { OnPhysicalUp(); };
             mouseHook.RightDown += delegate { if (marshal != null) marshal.BeginInvoke((Action)CloseRecentList); };
-            hook.EscapePressed += delegate { if (marshal != null) marshal.BeginInvoke((Action)CloseRecentList); };
-            hook.CommaPressed += delegate { ShotFullScreen(); };
-            hook.PeriodPressed += delegate { CapturePageOfBrowser(); };
+            mouseHook.ButtonDown += delegate(Point pt)
+            {
+                if (openLists.Count == 0 || marshal == null) return;
+                foreach (Form list in openLists)
+                {
+                    if (list.Bounds.Contains(pt)) return;
+                }
+                marshal.BeginInvoke((Action)CloseRecentList);
+            };
             mouseHook.Install();
 
             // Сырой ввод точпада: двухпальцевый свайп по списку.
@@ -1826,6 +1876,52 @@ namespace ShotTool
 
             // Chrome_WidgetWin_1 есть и у Electron — доверяем только Mozilla.
             return cls == "MozillaWindowClass";
+        }
+        /// <summary>Читает файловую очередь команд: каждая команда — отдельный *.cmd файл.</summary>
+        void PollCommands()
+        {
+            try
+            {
+                foreach (string file in Directory.GetFiles(CommandFolder, "*.cmd"))
+                {
+                    string command;
+                    try { command = File.ReadAllText(file).Trim(); }
+                    catch { continue; }
+                    try { File.Delete(file); } catch { }
+
+                    if (command.Length > 0)
+                    {
+                        Log.Write("command file: " + command);
+                        HandleCommand(command);
+                    }
+                }
+            }
+            catch { }
+        }
+        /// <summary>Принимает команду от хука или из пайпа и выполняет её в UI-потоке.</summary>
+        void HandleCommand(string command)
+        {
+            if (marshal == null) return;
+            marshal.BeginInvoke((Action)delegate { ExecuteCommand(command); });
+        }
+
+        /// <summary>Слой действий: единственная точка, где команды превращаются в операции.</summary>
+        void ExecuteCommand(string command)
+        {
+            Log.Write("command: " + command);
+            switch (command)
+            {
+                case CommandNames.FullScreen: ShotFullScreen(); break;
+                case CommandNames.Page: CapturePageOfBrowser(); break;
+                case CommandNames.F12Tap: TapReset(); break;
+                case CommandNames.EditorCrop: Editor.CropAndHide(); break;
+                case CommandNames.EditorFreehand: Editor.FreehandAndShow(); break;
+                case CommandNames.EditorUndo: Editor.SendCtrlZ(); break;
+                case CommandNames.ListClose: CloseRecentList(); break;
+                case CommandNames.VlcQuit: System.Threading.ThreadPool.QueueUserWorkItem(delegate { Vlc.Quit(); }); break;
+                case CommandNames.Ping: break;
+                default: Log.Write("unknown command: " + command); break;
+            }
         }
         /// <summary>Win+. — снимок только области страницы активного браузера.</summary>
         void CapturePageOfBrowser()
@@ -1962,6 +2058,7 @@ namespace ShotTool
             {
                 if (!pressInTray) return;
                 longPressFired = true;
+                lastLongPressAt = DateTime.Now;
                 Log.Write("tray hold fired");
                 OnLongPress();
             }, null, 700, System.Threading.Timeout.Infinite);
@@ -2174,14 +2271,22 @@ namespace ShotTool
         /// <summary>Окно с двумя колонками по левому клику: слева скриншоты, справа загрузки.</summary>
         void ShowLists()
         {
+            // Дублируем вызовы (хук + NotifyIcon): открываем не чаще раза в 350 мс.
+            if ((DateTime.Now - lastListOpen).TotalMilliseconds < 350) return;
+            lastListOpen = DateTime.Now;
+            Log.Write("open lists");
+            string plodDir = Path.Combine(ShareXInfo.DownloadsDir, "Claude");
             List<string> shots = RecentFiles(ShareXInfo.ShotsDir, 10);
             List<string> downloads = RecentFiles(ShareXInfo.DownloadsDir, 10);
+            List<string> plod = RecentFiles(plodDir, 10);
 
             DualListControl control = new DualListControl();
-            control.LeftFiles = shots;
-            control.LeftFolder = ShareXInfo.ShotsDir;
-            control.RightFolder = ShareXInfo.DownloadsDir;
-            control.RightFiles = downloads;
+            control.Columns = new List<ListColumn>
+            {
+                new ListColumn { Files = shots, Header = "Скриншоты", Folder = ShareXInfo.ShotsDir, HeaderClick = delegate { OpenFolderSelectNewest(ShareXInfo.ShotsDir); } },
+                new ListColumn { Files = downloads, Header = "Загрузки", Folder = ShareXInfo.DownloadsDir, HeaderClick = delegate { OpenFolderSelectNewest(ShareXInfo.DownloadsDir); } },
+                new ListColumn { Files = plod, Header = "Claude", Folder = plodDir, HeaderClick = delegate { OpenFolderSelectNewest(plodDir); } }
+            };
             control.Hover = delegate(string path)
             {
                 if (path != null) ShowPreview(null, path);
@@ -2197,9 +2302,9 @@ namespace ShotTool
             // Временно: свайп-удаление только пишет в лог, файлы не трогаем.
             control.SwipeDelete = delegate(string path) { DeleteFile(path); };
             control.SwipeCopy = delegate(string path) { CopyFileToClipboard(path, true); };
-            control.Open = delegate(string path, bool fromLeft)
+            control.Open = delegate(string path, int column)
             {
-                Log.Write("open: " + Path.GetFileName(path) + " left=" + fromLeft);                try
+                Log.Write("open: " + Path.GetFileName(path) + " column=" + column);                try
                 {
                     string ext = Path.GetExtension(path).ToLowerInvariant();
                     bool image = ext == ".png" || ext == ".jpg" || ext == ".jpeg" || ext == ".webp" || ext == ".gif" || ext == ".bmp";
@@ -2210,8 +2315,6 @@ namespace ShotTool
                 }
                 catch (Exception ex) { Log.Write("open file: " + ex.Message); }
             };
-            control.LeftHeaderClick = delegate { OpenFolderSelectNewest(ShareXInfo.ShotsDir); };
-            control.RightHeaderClick = delegate { OpenFolderSelectNewest(ShareXInfo.DownloadsDir); };
             listControl = control;
             control.Measure();
             Size target = control.Size;   // фиксируем до Dock=Fill
@@ -2240,6 +2343,7 @@ namespace ShotTool
 
             List<string> all = new List<string>(shots);
             foreach (string f in downloads) if (!all.Contains(f)) all.Add(f);
+            foreach (string f in plod) if (!all.Contains(f)) all.Add(f);
             PrunePreviewCache(all);
             Rectangle screenArea = Screen.FromPoint(Cursor.Position).WorkingArea;
             int pmaxW = Math.Max(200, (int)(screenArea.Width * 0.66));
@@ -2267,7 +2371,19 @@ namespace ShotTool
             if (posX + control.Width > wa.Right) posX = wa.Right - control.Width;
 
             host.Location = new Point(posX, posY);
+            // Деактивация закрывает список, но игнорируем мгновенную при показе окна.
+            DateTime shownAt = DateTime.Now;
+            bool becameActive = false;
+            host.Activated += delegate { becameActive = true; };
+            host.Deactivate += delegate
+            {
+                if (!becameActive) return;
+                if ((DateTime.Now - shownAt).TotalMilliseconds < 300) return;
+                CloseRecentList();
+            };
+
             host.Show();
+            if (Native.GetForegroundWindow() != host.Handle) Editor.ForceForeground(host.Handle);
         }
         /// <summary>Скрипт, который держит заголовок вкладки равным текущему каталогу.</summary>
         static string TerminalScript()
@@ -2499,7 +2615,10 @@ namespace ShotTool
 
             if (listControl != null)
             {
-                listControl.SetFiles(RecentFiles(ShareXInfo.ShotsDir, 10), RecentFiles(ShareXInfo.DownloadsDir, 10));
+                listControl.SetFiles(
+                    RecentFiles(ShareXInfo.ShotsDir, 10),
+                    RecentFiles(ShareXInfo.DownloadsDir, 10),
+                    RecentFiles(Path.Combine(ShareXInfo.DownloadsDir, "plod"), 10));
             }
         }
         /// <summary>Открывает папку в Проводнике и выделяет самый свежий файл.</summary>
@@ -2587,7 +2706,7 @@ namespace ShotTool
                 { "J в редакторе ShareX", "Свободное рисование и вернуть панели" },
                 { "; в редакторе ShareX", "Отменить последнее действие (Ctrl+Z)" },
                 { "Клавиша Меню в редакторе ShareX", "Отменить последнее действие (Ctrl+Z)" },
-                { "Левый клик по иконке в трее", "Окно со списками «Скриншоты» и «Загрузки»" },
+                { "Левый клик по иконке в трее", "Окно с колонками «Скриншоты», «Загрузки» и «Claude»" },
                 { "Правый клик по иконке", "Контекстное меню: снимки, рамка, переназначения, перезапуск, выход" },
                 { "Клик по файлу в списке", "Изображения — ShareX, видео — приложение по умолчанию" },
                 { "Удержание на файле (кнопка точпада)", "Открыть Проводник с выделением файла" },
@@ -2623,6 +2742,13 @@ namespace ShotTool
             IconStyle.Percent = percent;
             IconStyle.Save();
             tray.Icon = Icons.Create(IconStyle.Current, Math.Max(16, SystemInformation.SmallIconSize.Width), IconStyle.Percent);
+            // Резервный путь: если глобальный хук мыши не отработал, клик всё равно откроет списки.
+            tray.MouseClick += delegate(object s, MouseEventArgs e)
+            {
+                if (e.Button != MouseButtons.Left) return;
+                if ((DateTime.Now - lastLongPressAt).TotalMilliseconds < 700) return;
+                ShowLists();
+            };
             RebuildMenu();
         }
 
@@ -2880,6 +3006,8 @@ namespace ShotTool
                 if (mouseHook != null) mouseHook.Dispose();
                 if (touchpad != null) touchpad.Dispose();
                 if (hookWatch != null) hookWatch.Dispose();
+                if (commandServer != null) commandServer.Dispose();
+                if (commandPoll != null) commandPoll.Dispose();
                 tray.Visible = false;
                 tray.Dispose();
             }
@@ -2928,7 +3056,6 @@ namespace ShotTool
         }
     }
 }
-
 
 
 
