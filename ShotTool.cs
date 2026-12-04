@@ -953,7 +953,7 @@ namespace ShotTool
                     }
                 }
                 // --- J в редакторе ShareX: свободное рисование + показ панелей ---
-                if (k.vkCode == 0x4A && Editor.IsShareXEditorActive())
+                if (k.vkCode == 0x4A && Editor.IsShareXEditorActive() && !Editor.Patched)
                 {
                     bool jctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
                     bool jalt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
@@ -970,7 +970,7 @@ namespace ShotTool
                     }
                 }
                 // --- K в редакторе ShareX: обрезка + скрытие панелей ---
-                if (k.vkCode == 0x4B && Editor.IsShareXEditorActive())
+                if (k.vkCode == 0x4B && Editor.IsShareXEditorActive() && !Editor.Patched)
                 {
                     bool kctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
                     bool kalt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
