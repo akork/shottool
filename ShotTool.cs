@@ -446,48 +446,6 @@ namespace ShotTool
     /// <summary>Работа с окном редактора ShareX (определение, обрезка, отмена).</summary>
     static class Editor
     {
-        /// <summary>Когда редактор открыт нашей командой — для защиты от ложного жеста.</summary>
-        public static DateTime LastOpenedAt = DateTime.MinValue;
-
-        /// <summary>Имя файла, который мы открыли из временной папки (Enter = сохранить в папку снимков).</summary>
-        public static string LastTempName = "";
-
-        /// <summary>Редактор открыт из нашего временного файла (Enter сохранит снимок в папку).</summary>
-        public static bool IsTempEditor()
-        {
-            IntPtr h = Native.GetForegroundWindow();
-            if (h == IntPtr.Zero) return false;
-            StringBuilder sb = new StringBuilder(512);
-            Native.GetWindowText(h, sb, 512);
-            string title = sb.ToString();
-            int idx = title.LastIndexOf(" - ");
-            if (idx < 0) return false;
-            string name = title.Substring(idx + 3).Trim();
-            return name.Length > 0 && File.Exists(Path.Combine(ShareXInfo.TempDir, name));
-        }
-        /// <summary>Содержит ли заголовок редактора указанный текст.</summary>
-        public static bool IsTitleContaining(string s)
-        {
-            if (string.IsNullOrEmpty(s)) return false;
-            IntPtr h = Native.GetForegroundWindow();
-            if (h == IntPtr.Zero) return false;
-            StringBuilder sb = new StringBuilder(512);
-            Native.GetWindowText(h, sb, 512);
-            return sb.ToString().IndexOf(s, StringComparison.OrdinalIgnoreCase) >= 0;
-        }
-
-        /// <summary>Редактор открыт из файла (в заголовке имя с расширением) — сохраняем поверх.</summary>
-        public static bool IsFileBacked()
-        {
-            IntPtr h = Native.GetForegroundWindow();
-            if (h == IntPtr.Zero) return false;
-            StringBuilder sb = new StringBuilder(512);
-            Native.GetWindowText(h, sb, 512);
-            string t = sb.ToString().ToLowerInvariant();
-            return t.Contains(".png") || t.Contains(".jpg") || t.Contains(".jpeg")
-                || t.Contains(".bmp") || t.Contains(".gif");
-        }
-
         /// <summary>
         /// Редактор считается активным, если foreground-окно принадлежит ShareX
         /// и в его заголовке есть «Редактор»/«Editor». Заголовок у него вида
@@ -591,7 +549,6 @@ namespace ShotTool
         public static void OpenFileInEditor(string file)
         {
             Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + file + "\"");
-            LastOpenedAt = DateTime.Now;
             FocusEditorWhenOpens();
         }
         public static void FocusEditorWhenOpens()
@@ -840,60 +797,13 @@ namespace ShotTool
                     }
                 }
                 // --- Жесты тачпада (в Windows назначены на Ctrl+Alt+Shift+F7/F6) ---
-                // F7 (вниз) = сохранить (Enter); F6 (вверх) = закрыть редактор — это делает
-                // сам патченный ShareX, клавиша пропускается; в VLC F6 = выход из плеера.
+                // В редакторе ShareX оба жеста обрабатывает патч: F7 — сохранить, F6 — закрыть.
+                // ShotTool их не перехватывает; ниже остаётся только выход из VLC по F6.
                 if (k.vkCode == 0x76 || k.vkCode == 0x75)
                 {
                     bool gctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
                     bool galt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
                     bool gshift = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
-                    if (gctrl && galt && gshift && Editor.IsShareXEditorActive())
-                    {
-                        // Жест «три пальца вверх» (Ctrl+Alt+Shift+F6) обрабатывает сам
-                        // патченный редактор ShareX — клавишу пропускаем без отправки Esc.
-                        if (k.vkCode == 0x75)
-                        {
-                            return Native.CallNextHookEx(handle, nCode, wParam, lParam);
-                        }
-
-                        if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastGesture).TotalMilliseconds > 200)
-                        {
-                            lastGesture = DateTime.Now;
-                            System.Threading.ThreadPool.QueueUserWorkItem(delegate
-                            {
-                                // Снимаем модификаторы жеста, чтобы Enter/Esc не превратились в Ctrl+Alt+Shift+Enter.
-                                Native.keybd_event(0xA2, 0x1D, Native.KEYUP, IntPtr.Zero);
-                                Native.keybd_event(0xA4, 0x38, Native.KEYUP, IntPtr.Zero);
-                                Native.keybd_event(0xA0, 0x2A, Native.KEYUP, IntPtr.Zero);
-                                System.Threading.Thread.Sleep(30);
-
-                                // Снимок из временной папки: Enter (Continue) сохранит его в папку снимков.
-                                // Файл, открытый из папки (меню «Открыть в ShareX»), сохраняем поверх — Ctrl+S.
-                                if (Editor.IsFileBacked() && !Editor.IsTempEditor())
-                                {
-                                    Native.keybd_event(0x11, 0x1D, 0, IntPtr.Zero);
-                                    System.Threading.Thread.Sleep(20);
-                                    Native.keybd_event(0x53, 0x1F, 0, IntPtr.Zero);
-                                    System.Threading.Thread.Sleep(40);
-                                    Native.keybd_event(0x53, 0x1F, Native.KEYUP, IntPtr.Zero);
-                                    Native.keybd_event(0x11, 0x1D, Native.KEYUP, IntPtr.Zero);
-                                    Log.Write("gesture -> ctrl+s (overwrite)");
-
-                                    // Файл сохранён — закрываем редактор, как это делает Enter.
-                                    System.Threading.Thread.Sleep(600);
-                                    Native.keybd_event(0x1B, 0x01, 0, IntPtr.Zero);
-                                    Native.keybd_event(0x1B, 0x01, Native.KEYUP, IntPtr.Zero);
-                                    Log.Write("editor closed");
-                                    return;
-                                }
-
-                                Native.keybd_event(0x0D, 0x1C, 0, IntPtr.Zero);
-                                Native.keybd_event(0x0D, 0x1C, Native.KEYUP, IntPtr.Zero);
-                                Log.Write("gesture -> Enter");
-                            });
-                        }
-                        return (IntPtr)1;
-                    }
                     // В VLC «три пальца вверх» закрывают плеер, «вниз» ничего не делают.
                     if (k.vkCode == 0x75 && gctrl && galt && gshift && Vlc.IsActive())
                     {
@@ -905,7 +815,6 @@ namespace ShotTool
                         return (IntPtr)1;
                     }
                 }
-
             }
             return Native.CallNextHookEx(handle, nCode, wParam, lParam);
         }
@@ -1894,7 +1803,6 @@ namespace ShotTool
             try
             {
                 Editor.OpenFileInEditor(file);
-                Editor.LastTempName = Path.GetFileName(file);
                 Log.Write("editor opened");
             }
             catch (Exception ex)
@@ -2609,8 +2517,7 @@ namespace ShotTool
                 { "Win+M или Ctrl+Alt+M", "Снимок активного окна без смены фокуса" },
                 { "Win+,", "Снимок всего экрана" },
                 { "Win+.", "Снимок страницы активного браузера" },
-                { "3 пальца вниз (Ctrl+Alt+Shift+F7)", "Сохранить в редакторе ShareX (Enter)" },
-                { "3 пальца вверх (Ctrl+Alt+Shift+F6)", "Закрыть редактор без сохранения; в VLC — выход" },
+                { "3 пальца вверх в VLC (Ctrl+Alt+Shift+F6)", "Выход из плеера" },
                 { "Касание 3 пальцами", "Ctrl+V — глобальная вставка (настроена в Windows)" },
                 { "Fn+клавиша (HONOR)", "Событие Fn пропускается, действие не назначено" }
             });
@@ -2621,8 +2528,8 @@ namespace ShotTool
                 { "K", "Принудительно скрыть панели и выбрать обрезку" },
                 { "J", "Принудительно показать панели и выбрать «от руки»" },
                 { "; и клавиша Меню", "Отмена последнего действия (кроме поля ввода текста)" },
-                { "3 пальца вверх", "Закрыть редактор без сохранения из любого состояния" },
-                { "3 пальца вниз", "Сохранить (Enter)" }
+                { "3 пальца вверх (Ctrl+Alt+Shift+F6)", "Закрыть редактор без сохранения из любого состояния" },
+                { "3 пальца вниз (Ctrl+Alt+Shift+F7)", "Сохранить, как Enter (Continue)" }
             });
 
             AddInfoGroup(list, "ShotTool — иконка в трее и два списка", new string[,]

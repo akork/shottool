@@ -3,6 +3,16 @@
 Все заметные изменения проекта. Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.9.9] - 2026-12-05
+
+### Changed
+
+- Жест «три пальца вниз» (Ctrl+Alt+Shift+F7) теперь обрабатывает патченный редактор ShareX:
+  `ContinueCommand`, как `Enter` (сохранить). ShotTool больше не отправляет Enter и не
+  перехватывает жесты редактора — только выход из VLC по F6.
+- Удалены ставшие ненужными помощники `IsFileBacked`, `IsTempEditor`, `IsTitleContaining`,
+  `LastOpenedAt`, `LastTempName`.
+- Info и README: жесты редактора описаны в секции патча, в глобальной остался только VLC.
 ## [1.9.8] - 2026-12-05
 
 ### Changed
