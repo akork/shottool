@@ -1,18 +1,19 @@
 // ShotTool — трей-инструмент для Windows: снимки экрана, окна и страницы браузера,
-// два списка последних файлов, свайпы точпада и переназначение клавиш.
+// три списка последних файлов, свайпы точпада и переназначение клавиш.
 //
 // Что он делает:
-//  1. F12: короткое нажатие — сброс залипших модификаторов и CapsLock; удержание (~0.9 с) —
-//     снимок всего экрана. Win+, — тоже снимок экрана, Win+. — снимок только страницы
-//     активного браузера. Win+M / Ctrl+Alt+M — снимок активного окна.
-//     Все снимки открываются в ShareX с активной обрезкой и скрытыми панелями.
+//  1. Снимки: Win+, — весь экран, Win+. — страница активного браузера,
+//     Win+M / Ctrl+Alt+M — активное окно. F12 (тап/удержание) обрабатывает InputHelper
+//     и присылает команды f12.tap/fullscreen по пайпу. Все снимки открываются в ShareX,
+//     который патчен: редактор сразу в обрезке и без панелей.
 //  2. Сочетания Win+, / Win+. перехватываются хуком, а безвредная F24 гасит жест
 //     «Win нажата одна» (иначе открывается меню Пуск). Оверлеи PowerToys игнорируются.
-//  3. Жесты точпада: Ctrl+Alt+Shift+F7 (три пальца вниз) = Enter, Ctrl+Alt+Shift+F6
-//     (вверх) = Esc в редакторе ShareX; тот же F6 в VLC = выход из плеера.
-//  4. В редакторе ShareX: K — обрезка и скрыть панели, J — кисть и показать панели,
-//     ; или клавиша Меню — отмена (Ctrl+Z). Порядок хуков: Kanata перезапускается
-//     последней, чтобы обрабатывать клавиши раньше нас.
+//  3. Жесты точпада: Ctrl+Alt+Shift+F7 (вниз) = сохранить в редакторе (Enter),
+//     Ctrl+Alt+Shift+F6 (вверх) = закрыть редактор — это делает сам патченный ShareX,
+//     ShotTool лишь пропускает клавишу; в VLC F6 = выход из плеера.
+//  4. Клавиши редактора (K — обрезка и панели, J — «от руки» и панели, ; и Меню — отмена)
+//     живут в патче ShareX.ImageEditor. Порядок хуков: Kanata перезапускается последней,
+//     чтобы обрабатывать клавиши раньше нас.
 //  5. Левый клик по иконке — окно с тремя колонками: «Скриншоты», «Загрузки» и «Claude»
 //     (модуль DualList.cs): превью, возраст файла, мультивыбор, перетаскивание,
 //     удержание — Проводник, тап с удержанием — терминал, свайпы двумя пальцами.
@@ -510,19 +511,6 @@ namespace ShotTool
                 || t.IndexOf("Editor", StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
-        /// <summary>Отмена последнего действия в редакторе ShareX (Ctrl+Z).</summary>
-        public static void SendCtrlZ()
-        {
-            Native.keybd_event(0xA2, 0x1D, 0, IntPtr.Zero);
-            System.Threading.Thread.Sleep(20);
-            Native.keybd_event(0x5A, 0x2C, 0, IntPtr.Zero);
-            System.Threading.Thread.Sleep(20);
-            Native.keybd_event(0x5A, 0x2C, Native.KEYUP, IntPtr.Zero);
-            System.Threading.Thread.Sleep(20);
-            Native.keybd_event(0xA2, 0x1D, Native.KEYUP, IntPtr.Zero);
-            Log.Write("undo sent (Ctrl+Z)");
-        }
-
         /// <summary>Ищет видимое окно редактора ShareX среди всех окон процесса ShareX.</summary>
         /// <summary>Принудительно выводит окно на передний план (в обход блокировки фокуса).</summary>
         public static void ForceForeground(IntPtr hwnd)
@@ -570,15 +558,8 @@ namespace ShotTool
 
             return found;
         }
-        /// <summary>Открыт ли хоть один редактор ShareX.</summary>
-        public static bool AnyOpen()
-        {
-            return FindEditorWindow() != IntPtr.Zero;
-        }
-
         public static void ActivateCropSync()
         {
-            // Каждый редактор открывается с панелями — для его окна запоминаем это отдельно.
             System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
             DateTime end = DateTime.Now.AddSeconds(10);
             while (DateTime.Now < end)
@@ -596,124 +577,13 @@ namespace ShotTool
                         System.Threading.Thread.Sleep(20);
                     }
 
-                    if (Patched)
-                    {
-                        SetHidden(h, true);    // патченный ShareX открывает редактор уже без панелей
-                        Log.Write("editor focus at " + sw.ElapsedMilliseconds + "ms");
-                        Log.Write("editor ready: crop, toolbars hidden");
-                    }
-                    else
-                    {
-                        SetHidden(h, false);
-                        Log.Write("editor focus at " + sw.ElapsedMilliseconds + "ms");
-                        CropAndHide();
-                    }
+                    Log.Write("editor focus at " + sw.ElapsedMilliseconds + "ms");
+                    Log.Write("editor ready: crop, toolbars hidden");
                     return;
                 }
                 System.Threading.Thread.Sleep(50);
             }
             Log.Write("sharex editor not found for crop shortcut");
-        }
-
-        /// <summary>J: свободное рисование и возврат панелей, если они были скрыты.</summary>
-        public static void FreehandAndShow()
-        {
-            IntPtr hwnd = EditorWindowOf(Native.GetForegroundWindow());
-            SendCharF();
-
-            if (hwnd != IntPtr.Zero && IsHidden(hwnd))
-            {
-                System.Threading.Thread.Sleep(50);
-                SendCtrlH();
-                SetHidden(hwnd, false);
-                Log.Write("freehand+show sent");
-            }
-            else
-            {
-                Log.Write("freehand sent, toolbars visible");
-            }
-        }
-        /// <summary>Скрыты ли панели — своё состояние для каждого окна редактора.</summary>
-        static readonly Dictionary<IntPtr, bool> toolbarsHidden = new Dictionary<IntPtr, bool>();
-        static readonly object toolbarLock = new object();
-
-        /// <summary>Патченный ShareX открывает редактор в обрезке без панелей.</summary>
-        public static bool Patched;
-
-        static bool IsHidden(IntPtr hwnd)
-        {
-            lock (toolbarLock)
-            {
-                bool value;
-                return toolbarsHidden.TryGetValue(hwnd, out value) && value;
-            }
-        }
-
-        static void SetHidden(IntPtr hwnd, bool value)
-        {
-            lock (toolbarLock) { toolbarsHidden[hwnd] = value; }
-        }
-
-        /// <summary>Окно редактора ShareX по заголовку (иначе IntPtr.Zero).</summary>
-        static IntPtr EditorWindowOf(IntPtr hwnd)
-        {
-            if (hwnd == IntPtr.Zero) return IntPtr.Zero;
-            StringBuilder sb = new StringBuilder(256);
-            Native.GetWindowText(hwnd, sb, 256);
-            string t = sb.ToString();
-            return (t.IndexOf("Редактор", StringComparison.OrdinalIgnoreCase) >= 0 || t.IndexOf("Editor", StringComparison.OrdinalIgnoreCase) >= 0) ? hwnd : IntPtr.Zero;
-        }
-
-        /// <summary>Выбирает обрезку; панели прячет только если они ещё видны.</summary>
-        public static void CropAndHide()
-        {
-            if (Patched)
-            {
-                Log.Write("crop: patched editor, nothing to send");
-                return;
-            }
-
-            IntPtr hwnd = EditorWindowOf(Native.GetForegroundWindow());
-            bool hidden = hwnd == IntPtr.Zero || IsHidden(hwnd);
-
-            if (hidden)
-            {
-                // Патченный ShareX уже открывает редактор в обрезке без панелей.
-                Log.Write("crop: already active, toolbars hidden");
-                return;
-            }
-
-            SendCharC();
-            System.Threading.Thread.Sleep(50);
-            SendCtrlH();
-            SetHidden(hwnd, true);
-            Log.Write("crop+hide sent");
-        }
-        /// <summary>Отправляет 'C' — в ShareX это инструмент обрезки.</summary>
-        static void SendCharC()
-        {
-            Native.keybd_event(0x43, 0x2E, 0, IntPtr.Zero);
-            System.Threading.Thread.Sleep(40);
-            Native.keybd_event(0x43, 0x2E, Native.KEYUP, IntPtr.Zero);
-        }
-
-        /// <summary>Отправляет 'F' — свободное рисование в ShareX.</summary>
-        static void SendCharF()
-        {
-            Native.keybd_event(0x46, 0x21, 0, IntPtr.Zero);
-            System.Threading.Thread.Sleep(40);
-            Native.keybd_event(0x46, 0x21, Native.KEYUP, IntPtr.Zero);
-        }
-        /// <summary>Ctrl+H в редакторе ShareX: скрыть/показать панели инструментов.</summary>
-        static void SendCtrlH()
-        {
-            Native.keybd_event(0x11, 0x1D, 0, IntPtr.Zero);
-            System.Threading.Thread.Sleep(20);
-            Native.keybd_event(0x48, 0x23, 0, IntPtr.Zero);
-            System.Threading.Thread.Sleep(30);
-            Native.keybd_event(0x48, 0x23, Native.KEYUP, IntPtr.Zero);
-            System.Threading.Thread.Sleep(20);
-            Native.keybd_event(0x11, 0x1D, Native.KEYUP, IntPtr.Zero);
         }
 
         /// <summary>После снимка ждём окно редактора и включаем обрезку в фоне.</summary>
@@ -857,9 +727,6 @@ namespace ShotTool
         DateTime lastWinM = DateTime.MinValue;
         DateTime lastGesture = DateTime.MinValue;
         DateTime lastComma = DateTime.MinValue;
-        DateTime lastK = DateTime.MinValue;
-        DateTime lastJ = DateTime.MinValue;
-        DateTime lastSemicolon = DateTime.MinValue;
 
         public IntPtr Handle { get { return handle; } }
 
@@ -941,57 +808,6 @@ namespace ShotTool
                     }
                 }
 
-                // --- ; в редакторе ShareX: отмена последнего действия (Ctrl+Z) ---
-                if (k.vkCode == 0xBA && Editor.IsShareXEditorActive() && !Editor.Patched)
-                {
-                    bool sctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
-                    bool salt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
-                    bool sshift = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
-                    bool swin = (Native.GetAsyncKeyState(0x5B) & 0x8000) != 0;
-                    if (!sctrl && !salt && !sshift && !swin)
-                    {
-                        if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastSemicolon).TotalMilliseconds > 200)
-                        {
-                            lastSemicolon = DateTime.Now;
-                            Emit(CommandNames.EditorUndo);
-                        }
-                        return (IntPtr)1;
-                    }
-                }
-                // --- J в редакторе ShareX: свободное рисование + показ панелей ---
-                if (k.vkCode == 0x4A && Editor.IsShareXEditorActive() && !Editor.Patched)
-                {
-                    bool jctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
-                    bool jalt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
-                    bool jshift = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
-                    bool jwin = (Native.GetAsyncKeyState(0x5B) & 0x8000) != 0;
-                    if (!jctrl && !jalt && !jshift && !jwin)
-                    {
-                        if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastJ).TotalMilliseconds > 300)
-                        {
-                            lastJ = DateTime.Now;
-                            Emit(CommandNames.EditorFreehand);
-                        }
-                        return (IntPtr)1;
-                    }
-                }
-                // --- K в редакторе ShareX: обрезка + скрытие панелей ---
-                if (k.vkCode == 0x4B && Editor.IsShareXEditorActive() && !Editor.Patched)
-                {
-                    bool kctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
-                    bool kalt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
-                    bool kshift = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
-                    bool kwin = (Native.GetAsyncKeyState(0x5B) & 0x8000) != 0;
-                    if (!kctrl && !kalt && !kshift && !kwin)
-                    {
-                        if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastK).TotalMilliseconds > 300)
-                        {
-                            lastK = DateTime.Now;
-                            Emit(CommandNames.EditorCrop);
-                        }
-                        return (IntPtr)1;   // K не отдаём редактору
-                    }
-                }
                 // --- Win+, : снимок всего экрана; Win+. : снимок страницы браузера ---
                 if (k.vkCode == 0xBC || k.vkCode == 0xBE)
                 {
@@ -1023,9 +839,9 @@ namespace ShotTool
                         return (IntPtr)1;
                     }
                 }
-                // --- Жесты тачпада (назначены в Windows на Ctrl+Alt+Shift+F7/F6) ---
-                // F7 (вниз) = сохранить, F6 (вверх) = отмена в редакторе ShareX;
-                // F6 в активном окне VLC = выход из плеера.
+                // --- Жесты тачпада (в Windows назначены на Ctrl+Alt+Shift+F7/F6) ---
+                // F7 (вниз) = сохранить (Enter); F6 (вверх) = закрыть редактор — это делает
+                // сам патченный ShareX, клавиша пропускается; в VLC F6 = выход из плеера.
                 if (k.vkCode == 0x76 || k.vkCode == 0x75)
                 {
                     bool gctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
@@ -1033,8 +849,9 @@ namespace ShotTool
                     bool gshift = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
                     if (gctrl && galt && gshift && Editor.IsShareXEditorActive())
                     {
-                        // Патченный редактор сам закрывается по Ctrl+Alt+Shift+F6 (без сохранения).
-                        if (k.vkCode == 0x75 && Editor.Patched)
+                        // Жест «три пальца вверх» (Ctrl+Alt+Shift+F6) обрабатывает сам
+                        // патченный редактор ShareX — клавишу пропускаем без отправки Esc.
+                        if (k.vkCode == 0x75)
                         {
                             return Native.CallNextHookEx(handle, nCode, wParam, lParam);
                         }
@@ -1042,7 +859,6 @@ namespace ShotTool
                         if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastGesture).TotalMilliseconds > 200)
                         {
                             lastGesture = DateTime.Now;
-                            byte sendKey = (k.vkCode == 0x76) ? (byte)0x0D : (byte)0x1B;   // Enter или Esc
                             System.Threading.ThreadPool.QueueUserWorkItem(delegate
                             {
                                 // Снимаем модификаторы жеста, чтобы Enter/Esc не превратились в Ctrl+Alt+Shift+Enter.
@@ -1053,7 +869,7 @@ namespace ShotTool
 
                                 // Снимок из временной папки: Enter (Continue) сохранит его в папку снимков.
                                 // Файл, открытый из папки (меню «Открыть в ShareX»), сохраняем поверх — Ctrl+S.
-                                if (sendKey == 0x0D && Editor.IsFileBacked() && !Editor.IsTempEditor())
+                                if (Editor.IsFileBacked() && !Editor.IsTempEditor())
                                 {
                                     Native.keybd_event(0x11, 0x1D, 0, IntPtr.Zero);
                                     System.Threading.Thread.Sleep(20);
@@ -1071,24 +887,9 @@ namespace ShotTool
                                     return;
                                 }
 
-                                if (sendKey == 0x1B)
-                                {
-                                    // Первый Esc снимает активный инструмент/выделение, следующий закрывает
-                                    // редактор без сохранения. Доводим до закрытия одним жестом.
-                                    for (int attempt = 1; attempt <= 3; attempt++)
-                                    {
-                                        if (!Editor.AnyOpen()) { Log.Write("editor closed after esc x" + (attempt - 1)); break; }
-                                        Native.keybd_event(0x1B, 0x01, 0, IntPtr.Zero);
-                                        Native.keybd_event(0x1B, 0x01, Native.KEYUP, IntPtr.Zero);
-                                        Log.Write("gesture -> Esc #" + attempt);
-                                        System.Threading.Thread.Sleep(140);
-                                    }
-                                    return;
-                                }
-
-                                Native.keybd_event(sendKey, 0, 0, IntPtr.Zero);
-                                Native.keybd_event(sendKey, 0, Native.KEYUP, IntPtr.Zero);
-                                Log.Write("gesture -> key 0x" + sendKey.ToString("X2"));
+                                Native.keybd_event(0x0D, 0x1C, 0, IntPtr.Zero);
+                                Native.keybd_event(0x0D, 0x1C, Native.KEYUP, IntPtr.Zero);
+                                Log.Write("gesture -> Enter");
                             });
                         }
                         return (IntPtr)1;
@@ -1105,12 +906,6 @@ namespace ShotTool
                     }
                 }
 
-                // --- Клавиша Меню в редакторе ShareX = отмена (Ctrl+Z) ---
-                if (k.scanCode == 0x5D && Editor.IsShareXEditorActive() && !Editor.Patched)
-                {
-                    if (wParam.ToInt32() == Native.WM_KEYDOWN) Emit(CommandNames.EditorUndo);
-                    return (IntPtr)1;
-                }
             }
             return Native.CallNextHookEx(handle, nCode, wParam, lParam);
         }
@@ -2033,9 +1828,6 @@ namespace ShotTool
                 case CommandNames.FullScreen: ShotFullScreen(); break;
                 case CommandNames.Page: CapturePageOfBrowser(); break;
                 case CommandNames.F12Tap: TapReset(); break;
-                case CommandNames.EditorCrop: Editor.CropAndHide(); break;
-                case CommandNames.EditorFreehand: Editor.FreehandAndShow(); break;
-                case CommandNames.EditorUndo: Editor.SendCtrlZ(); break;
                 case CommandNames.ListClose: CloseRecentList(); break;
                 case CommandNames.VlcQuit: System.Threading.ThreadPool.QueueUserWorkItem(delegate { Vlc.Quit(); }); break;
                 case CommandNames.Ping: break;
@@ -2782,6 +2574,7 @@ namespace ShotTool
         }
         /// <summary>Собирает меню заново: пять последних снимков идут отдельной секцией.</summary>
         /// <summary>Таблица всех переназначений клавиш, жестов и кликов.</summary>
+        /// <summary>Окно «Все переназначения»: глобальные, редактор ShareX и действия в ShotTool.</summary>
         void ShowRemaps()
         {
             Form f = new Form();
@@ -2792,42 +2585,44 @@ namespace ShotTool
             f.MinimizeBox = false;
             f.MaximizeBox = false;
 
-            DataGridView grid = new DataGridView();
-            grid.Dock = DockStyle.Fill;
-            grid.ReadOnly = true;
-            grid.AllowUserToAddRows = false;
-            grid.AllowUserToDeleteRows = false;
-            grid.AllowUserToResizeRows = false;
-            grid.RowHeadersVisible = false;
-            grid.SelectionMode = DataGridViewSelectionMode.FullRowSelect;
-            grid.MultiSelect = false;
-            grid.BackgroundColor = SystemColors.Window;
-            grid.ColumnHeadersHeightSizeMode = DataGridViewColumnHeadersHeightSizeMode.AutoSize;
-            grid.AutoSizeColumnsMode = DataGridViewAutoSizeColumnsMode.Fill;
-            grid.DefaultCellStyle.WrapMode = DataGridViewTriState.True;
-            grid.AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells;
-            grid.Columns.Add("key", "Что нажимаем");
-            grid.Columns.Add("act", "Что делает ShotTool");
-            grid.Columns[0].FillWeight = 34;
-            grid.Columns[1].FillWeight = 66;
-            string[,] rows =
+            ListView list = new ListView();
+            list.Dock = DockStyle.Fill;
+            list.View = View.Details;
+            list.FullRowSelect = true;
+            list.GridLines = true;
+            list.ShowGroups = true;
+            list.HeaderStyle = ColumnHeaderStyle.Nonclickable;
+            list.Columns.Add("Клавиши / действие", 460);
+            list.Columns.Add("Что происходит", 700);
+
+            AddRemapGroup(list, "Глобальные — работают в любом приложении", new string[,]
             {
-                { "F12 — короткое нажатие", "Сбрасывает зажатые модификаторы и CapsLock" },
-                { "F12 — удержание ~0.9 с", "Снимок всего экрана: ShareX с обрезкой и скрытыми панелями" },
+                { "F12 — короткое нажатие", "Сброс зажатых модификаторов и CapsLock (через InputHelper)" },
+                { "F12 — удержание ~0.9 с", "Снимок всего экрана (через InputHelper)" },
                 { "Win+M или Ctrl+Alt+M", "Снимок активного окна без смены фокуса" },
-                { "Win+,", "Снимок всего экрана: ShareX с обрезкой и скрытыми панелями" },
+                { "Win+,", "Снимок всего экрана" },
                 { "Win+.", "Снимок страницы активного браузера" },
-                { "Fn+клавиша (HONOR)", "Событие Fn пропускается, действие не назначено" },
-                { "Тачпад, 3 пальца вниз (Ctrl+Alt+Shift+F7)", "Enter в редакторе ShareX — сохранить" },
-                { "Тачпад, 3 пальца вверх (Ctrl+Alt+Shift+F6)", "Esc в редакторе ShareX — отмена; в VLC — выход" },
-                { "Тачпад, касание 3 пальцами", "Ctrl+V — глобальная вставка (настроена в Windows)" },
-                { "K в редакторе ShareX", "Выбрать обрезку и скрыть панели инструментов" },
-                { "J в редакторе ShareX", "Свободное рисование и вернуть панели" },
-                { "; в редакторе ShareX", "Отменить последнее действие (Ctrl+Z)" },
-                { "Клавиша Меню в редакторе ShareX", "Отменить последнее действие (Ctrl+Z)" },
-                { "Левый клик по иконке в трее", "Окно с колонками «Скриншоты», «Загрузки» и «Claude»" },
-                { "Правый клик по иконке", "Контекстное меню: снимки, рамка, переназначения, перезапуск, выход" },
-                { "Клик по файлу в списке", "Изображения — ShareX, видео — приложение по умолчанию" },
+                { "Тачпад: 3 пальца вниз (Ctrl+Alt+Shift+F7)", "Сохранить в редакторе ShareX (Enter)" },
+                { "Тачпад: 3 пальца вверх (Ctrl+Alt+Shift+F6)", "Закрыть редактор без сохранения; в VLC — выход" },
+                { "Тачпад: касание 3 пальцами", "Ctrl+V — глобальная вставка (настроена в Windows)" },
+                { "Fn+клавиша (HONOR)", "Событие Fn пропускается, действие не назначено" }
+            });
+
+            AddRemapGroup(list, "Редактор ShareX — патч ShareX.ImageEditor", new string[,]
+            {
+                { "Открытие редактора", "Сразу выбран инструмент обрезки, панели скрыты" },
+                { "K", "Принудительно скрыть панели и выбрать обрезку" },
+                { "J", "Принудительно показать панели и выбрать «от руки»" },
+                { "; и клавиша Меню", "Отмена последнего действия (кроме поля ввода текста)" },
+                { "3 пальца вверх", "Закрыть редактор без сохранения из любого состояния" },
+                { "3 пальца вниз", "Сохранить (Enter)" }
+            });
+
+            AddRemapGroup(list, "ShotTool — иконка в трее и два списка", new string[,]
+            {
+                { "Левый клик по иконке", "Окно с колонками «Скриншоты», «Загрузки» и «Claude»" },
+                { "Правый клик по иконке", "Контекстное меню: снимки, рамка, иконка, переназначения, перезапуск, выход" },
+                { "Клик по файлу", "Изображения — ShareX, видео — приложение по умолчанию" },
                 { "Удержание на файле (кнопка точпада)", "Открыть Проводник с выделением файла" },
                 { "Тап + второй тап с удержанием", "Терминал в папке файла и имя файла в буфер" },
                 { "Свайп двумя пальцами влево", "Удалить файл после сообщения на строке" },
@@ -2836,15 +2631,28 @@ namespace ShotTool
                 { "Клик по времени в строке", "Галочка выбора файла (можно выбрать несколько)" },
                 { "Перетаскивание файла", "Все выбранные файлы вставляются в окно назначения" },
                 { "Клик по заголовку колонки", "Открыть папку и выделить свежий файл" },
-                { "Esc или клик мимо списка", "Закрыть список" },            };
+                { "Esc или клик мимо списка", "Закрыть список" }
+            });
 
-            for (int i = 0; i < rows.GetLength(0); i++) grid.Rows.Add(rows[i, 0], rows[i, 1]);
-
-            f.Controls.Add(grid);
+            f.Controls.Add(list);
 
             Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
-            f.ClientSize = new Size(Math.Min(1200, wa.Width - 80), Math.Min(820, wa.Height - 80));
+            f.ClientSize = new Size(Math.Min(1200, wa.Width - 80), Math.Min(780, wa.Height - 80));
             f.ShowDialog();
+        }
+
+        /// <summary>Добавляет секцию с строками «клавиша — действие».</summary>
+        static void AddRemapGroup(ListView list, string title, string[,] rows)
+        {
+            ListViewGroup group = new ListViewGroup(title);
+            list.Groups.Add(group);
+            for (int i = 0; i < rows.GetLength(0); i++)
+            {
+                ListViewItem item = new ListViewItem(rows[i, 0]);
+                item.SubItems.Add(rows[i, 1]);
+                item.Group = group;
+                list.Items.Add(item);
+            }
         }
         /// <summary>Переключает иконку трея, запоминает выбор и обновляет меню.</summary>
         void SetIconStyle(int index)
@@ -3163,7 +2971,7 @@ namespace ShotTool
             }
 
             // Патч ShareX применяем до запуска трея (приложение уже с правами администратора).
-            Editor.Patched = ShareXPatch.EnsureApplied();
+            ShareXPatch.EnsureApplied();
 
             bool created;
             using (System.Threading.Mutex mutex = new System.Threading.Mutex(true, "Local\\ShotTool.Instance", out created))

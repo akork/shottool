@@ -30,9 +30,6 @@ namespace ShotTool
         public const string FullScreen = "fullscreen";
         public const string Page = "page";
         public const string F12Tap = "f12.tap";
-        public const string EditorCrop = "editor.crop";
-        public const string EditorFreehand = "editor.freehand";
-        public const string EditorUndo = "editor.undo";
         public const string ListClose = "list.close";
         public const string VlcQuit = "vlc.quit";
         public const string Ping = "ping";
