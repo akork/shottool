@@ -942,7 +942,7 @@ namespace ShotTool
                 }
 
                 // --- ; в редакторе ShareX: отмена последнего действия (Ctrl+Z) ---
-                if (k.vkCode == 0xBA && Editor.IsShareXEditorActive())
+                if (k.vkCode == 0xBA && Editor.IsShareXEditorActive() && !Editor.Patched)
                 {
                     bool sctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
                     bool salt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
@@ -1106,7 +1106,7 @@ namespace ShotTool
                 }
 
                 // --- Клавиша Меню в редакторе ShareX = отмена (Ctrl+Z) ---
-                if (k.scanCode == 0x5D && Editor.IsShareXEditorActive())
+                if (k.scanCode == 0x5D && Editor.IsShareXEditorActive() && !Editor.Patched)
                 {
                     if (wParam.ToInt32() == Native.WM_KEYDOWN) Emit(CommandNames.EditorUndo);
                     return (IntPtr)1;

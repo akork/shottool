@@ -3,6 +3,14 @@
 Все заметные изменения проекта. Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.9.6] - 2026-12-04
+
+### Changed
+
+- `;` и клавиша Меню отменяют действие внутри патченного редактора ShareX (`UndoCommand`),
+  когда не идёт ввод текста; ShotTool при патче пропускает эти клавиши.
+  Для непропатченного ShareX остаётся прежняя отправка Ctrl+Z.
+- `build-sharex-patch.ps1` вносит и правку отмены при пересборке.
 ## [1.9.5] - 2026-12-04
 
 ### Changed
