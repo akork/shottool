@@ -2490,8 +2490,9 @@ namespace ShotTool
             f.StartPosition = FormStartPosition.CenterScreen;
             f.AutoScaleMode = AutoScaleMode.None;
             f.Padding = new Padding(8);
-            f.MinimizeBox = false;
-            f.MaximizeBox = false;
+            f.Font = SystemFonts.MessageBoxFont;
+            f.MinimizeBox = true;
+            f.MaximizeBox = true;
 
             Label title = new Label();
             title.Text = "ShotTool " + AppInfo.Version;
@@ -2580,22 +2581,34 @@ namespace ShotTool
             }
             rootNode.ExpandAll();
 
-            TableLayoutPanel layout = new TableLayoutPanel();
-            layout.Dock = DockStyle.Fill;
-            layout.ColumnCount = 1;
-            layout.RowCount = 3;
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 52f));
-            layout.RowStyles.Add(new RowStyle(SizeType.Absolute, 26f));
-            layout.RowStyles.Add(new RowStyle(SizeType.Percent, 48f));
-            layout.Controls.Add(list, 0, 0);
-            layout.Controls.Add(sourcesLabel, 0, 1);
-            layout.Controls.Add(tree, 0, 2);
+            // Разделитель: таблицу назначений и дерево исходников можно тянуть мышью.
+            SplitContainer split = new SplitContainer();
+            split.Dock = DockStyle.Fill;
+            split.Orientation = Orientation.Horizontal;
+            split.SplitterWidth = 6;
+            split.Panel1.Controls.Add(list);
+            split.Panel2.Controls.Add(tree);
+            split.Panel2.Controls.Add(sourcesLabel);
 
-            f.Controls.Add(layout);
+            f.Controls.Add(split);
             f.Controls.Add(title);
 
+            // Высота по содержимому (в пределах рабочего стола); окно можно развернуть.
             Rectangle wa = Screen.FromPoint(Cursor.Position).WorkingArea;
-            f.ClientSize = new Size(Math.Min(1200, wa.Width - 80), Math.Min(800, wa.Height - 80));
+            int rowH = list.Font.Height + 8;
+            int listNeed = 50 + (list.Items.Count + list.Groups.Count) * rowH;
+            int treeRows = 0;
+            foreach (TreeNode node in tree.Nodes) treeRows += CountNodes(node);
+            int treeNeed = 50 + treeRows * (tree.Font.Height + 6);
+            int wanted = title.Height + listNeed + 26 + treeNeed + 24;
+
+            int height = Math.Min(wa.Height - 20, Math.Max(600, wanted));
+            int width = Math.Min(wa.Width - 60, 1500);
+            f.ClientSize = new Size(width, height);
+            f.MinimumSize = new Size(800, 540);
+
+            int top = Math.Max(150, Math.Min(height - 200, listNeed));
+            split.SplitterDistance = top;
             f.ShowDialog();
         }
 
@@ -2611,6 +2624,13 @@ namespace ShotTool
                 item.Group = group;
                 list.Items.Add(item);
             }
+        }
+        /// <summary>Число узлов дерева вместе с корнем (для расчёта высоты).</summary>
+        static int CountNodes(TreeNode node)
+        {
+            int count = 1;
+            foreach (TreeNode child in node.Nodes) count += CountNodes(child);
+            return count;
         }
         /// <summary>Читает вшитый при сборке список исходников (путь|КБ|строк|описание).</summary>
         static List<string> ReadSources()
