@@ -3,6 +3,13 @@
 Все заметные изменения проекта. Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.9.3] - 2026-12-04
+
+### Fixed
+
+- `install.ps1` не падает, если ShareX запущен и держит `ShareX.ImageEditor.dll`:
+  патч пробует закрыть ShareX и повторить; при неудаче установка продолжается,
+  а патч применяется при следующем старте ShotTool.
 ## [1.9.2] - 2026-12-04
 
 ### Changed
