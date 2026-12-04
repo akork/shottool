@@ -24,6 +24,34 @@ $changelog = Join-Path $PSScriptRoot 'CHANGELOG.md'
 if (Test-Path $changelog) { Copy-Item $changelog (Join-Path $dstDir 'CHANGELOG.md') -Force }
 Write-Log "copied to $dst"
 
+# Патченный редактор ShareX: кладём все варианты рядом с exe и накладываем подходящий.
+$dstPatches = Get-ChildItem $PSScriptRoot -Filter 'ShareX.ImageEditor-patched*.dll'
+foreach ($p in $dstPatches) { Copy-Item $p.FullName (Join-Path $dstDir $p.Name) -Force }
+
+$sharexExe = Join-Path $env:USERPROFILE 'scoop\apps\sharex\current\ShareX.exe'
+if (-not (Test-Path $sharexExe)) { $sharexExe = 'C:\Program Files\ShareX\ShareX.exe' }
+
+if (Test-Path $sharexExe) {
+    $ver = (Get-Item $sharexExe).VersionInfo.ProductVersion
+    $parts = $ver -split '[.+]'
+    $mm = "$($parts[0]).$($parts[1])"
+
+    $patched = Join-Path $PSScriptRoot "ShareX.ImageEditor-patched-$mm.dll"
+    if (-not (Test-Path $patched)) { $patched = Join-Path $PSScriptRoot 'ShareX.ImageEditor-patched.dll' }
+
+    if (Test-Path $patched) {
+        $target = Join-Path (Split-Path $sharexExe) 'ShareX.ImageEditor.dll'
+        if (Test-Path $target) {
+            if (-not (Test-Path "$target.orig")) { Copy-Item $target "$target.orig" -Force }
+            Copy-Item $patched $target -Force
+            Write-Log "sharex patched: $ver"
+        }
+    } else {
+        Write-Log "sharex $ver — no patch for this version"
+    }
+} else {
+    Write-Log 'sharex not found — patch skipped'
+}
 # Скрипт для задачи перезапуска (без UAC).
 $restart = @'
 Get-Process ShotTool -ErrorAction SilentlyContinue | Stop-Process -Force

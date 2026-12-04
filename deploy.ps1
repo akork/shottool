@@ -17,6 +17,7 @@ Get-Process ShotTool -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 600
 New-Item -ItemType Directory -Force $dstDir | Out-Null
 Copy-Item $src $dst -Force
+Get-ChildItem 'C:\Users\ak\AppData\Local\Temp\shottool' -Filter 'ShareX.ImageEditor-patched*.dll' -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName $dstDir -Force }
 Log "copied"
 
 Start-ScheduledTask -TaskName 'ShotTool'

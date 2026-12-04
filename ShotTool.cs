@@ -134,6 +134,30 @@ namespace ShotTool
         [DllImport("user32.dll")]
         public static extern bool DestroyIcon(IntPtr hIcon);
 
+        [StructLayout(LayoutKind.Sequential)]
+        public struct CURSORINFO
+        {
+            public int cbSize;
+            public int flags;
+            public IntPtr hCursor;
+            public POINT ptScreenPos;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct ICONINFO
+        {
+            public bool fIcon;
+            public int xHotspot;
+            public int yHotspot;
+            public IntPtr hbmMask;
+            public IntPtr hbmColor;
+        }
+
+        [DllImport("user32.dll")] public static extern bool GetCursorInfo(ref CURSORINFO pci);
+        [DllImport("user32.dll")] public static extern bool GetIconInfo(IntPtr hIcon, out ICONINFO piconinfo);
+        [DllImport("user32.dll")] public static extern bool DrawIconEx(IntPtr hdc, int xLeft, int yTop, IntPtr hIcon, int cxWidth, int cyWidth, int istepIfAniCur, IntPtr hbrFlickerFreeDraw, int diFlags);
+        [DllImport("gdi32.dll")] public static extern bool DeleteObject(IntPtr hObject);
+
         [DllImport("user32.dll")]
         public static extern IntPtr FindWindowEx(IntPtr hWndParent, IntPtr hWndChildAfter, string lpszClass, string lpszWindow);
 
@@ -267,8 +291,25 @@ namespace ShotTool
     /// <summary>Пути к ShareX, папке снимков и временной папке до сохранения.</summary>
     static class ShareXInfo
     {
-        public const string Exe = @"C:\Users\ak\scoop\apps\sharex\current\ShareX.exe";
-        public const string ShotsDir = @"C:\Users\ak\ss-pc";
+        /// <summary>Путь к ShareX: scoop-установка, иначе Program Files.</summary>
+        public static string Exe
+        {
+            get
+            {
+                string profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+                string scoop = Path.Combine(profile, "scoop", "apps", "sharex", "current", "ShareX.exe");
+                if (File.Exists(scoop)) return scoop;
+                string pf = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "ShareX", "ShareX.exe");
+                if (File.Exists(pf)) return pf;
+                return scoop;
+            }
+        }
+
+        /// <summary>Папка сохранённых снимков.</summary>
+        public static string ShotsDir
+        {
+            get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "ss-pc"); }
+        }
 
         /// <summary>Папка загрузок пользователя.</summary>
         public static string DownloadsDir
@@ -549,10 +590,18 @@ namespace ShotTool
                         System.Threading.Thread.Sleep(20);
                     }
 
-                    SetHidden(h, false);   // свежий редактор — панели видны
-                    Log.Write("editor focus at " + sw.ElapsedMilliseconds + "ms");
-                    CropAndHide();
-                    Log.Write("crop shortcut sent at " + sw.ElapsedMilliseconds + "ms");
+                    if (Patched)
+                    {
+                        SetHidden(h, true);    // патченный ShareX открывает редактор уже без панелей
+                        Log.Write("editor focus at " + sw.ElapsedMilliseconds + "ms");
+                        Log.Write("editor ready: crop, toolbars hidden");
+                    }
+                    else
+                    {
+                        SetHidden(h, false);
+                        Log.Write("editor focus at " + sw.ElapsedMilliseconds + "ms");
+                        CropAndHide();
+                    }
                     return;
                 }
                 System.Threading.Thread.Sleep(50);
@@ -582,6 +631,9 @@ namespace ShotTool
         static readonly Dictionary<IntPtr, bool> toolbarsHidden = new Dictionary<IntPtr, bool>();
         static readonly object toolbarLock = new object();
 
+        /// <summary>Патченный ShareX открывает редактор в обрезке без панелей.</summary>
+        public static bool Patched;
+
         static bool IsHidden(IntPtr hwnd)
         {
             lock (toolbarLock)
@@ -609,20 +661,26 @@ namespace ShotTool
         /// <summary>Выбирает обрезку; панели прячет только если они ещё видны.</summary>
         public static void CropAndHide()
         {
-            IntPtr hwnd = EditorWindowOf(Native.GetForegroundWindow());
-            bool hidden = hwnd != IntPtr.Zero && IsHidden(hwnd);
-
-            SendCharC();
-
-            if (hidden)
+            if (Patched)
             {
-                Log.Write("crop sent, toolbars already hidden");
+                Log.Write("crop: patched editor, nothing to send");
                 return;
             }
 
+            IntPtr hwnd = EditorWindowOf(Native.GetForegroundWindow());
+            bool hidden = hwnd == IntPtr.Zero || IsHidden(hwnd);
+
+            if (hidden)
+            {
+                // Патченный ShareX уже открывает редактор в обрезке без панелей.
+                Log.Write("crop: already active, toolbars hidden");
+                return;
+            }
+
+            SendCharC();
             System.Threading.Thread.Sleep(50);
             SendCtrlH();
-            if (hwnd != IntPtr.Zero) SetHidden(hwnd, true);
+            SetHidden(hwnd, true);
             Log.Write("crop+hide sent");
         }
         /// <summary>Отправляет 'C' — в ShareX это инструмент обрезки.</summary>
@@ -796,8 +854,6 @@ namespace ShotTool
         DateTime lastK = DateTime.MinValue;
         DateTime lastJ = DateTime.MinValue;
         DateTime lastSemicolon = DateTime.MinValue;
-        volatile bool f12Held;
-        volatile bool f12Fired;
 
         public IntPtr Handle { get { return handle; } }
 
@@ -822,7 +878,7 @@ namespace ShotTool
             if (nCode >= 0)
             {
                 Native.KBDLLHOOKSTRUCT k = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
-                if ((k.flags & 0x10) != 0) return Native.CallNextHookEx(handle, nCode, wParam, lParam); // инъекции не обрабатываем
+                if (k.dwExtraInfo == (IntPtr)InputHelperMarker.Value) return Native.CallNextHookEx(handle, nCode, wParam, lParam); // игнорируем только инъекции InputHelper
                 if (k.vkCode == 0x1B && wParam.ToInt32() == Native.WM_KEYDOWN)
                 {
                     Emit(CommandNames.ListClose);
@@ -841,35 +897,6 @@ namespace ShotTool
                     return (IntPtr)1;
                 }
 
-                // --- F12: тап = сброс модификаторов, удержание ~0.9 с = снимок всего экрана ---
-                if (k.vkCode == 0x7B)
-                {
-                    if (wParam.ToInt32() == Native.WM_KEYDOWN && !f12Held)
-                    {
-                        f12Held = true;
-                        f12Fired = false;
-                        System.Threading.ThreadPool.QueueUserWorkItem(delegate
-                        {
-                            System.Threading.Thread.Sleep(900);
-                            if (f12Held && !f12Fired)
-                            {
-                                f12Fired = true;
-                                Log.Write("f12 hold");
-                                Emit(CommandNames.FullScreen);
-                            }
-                        });
-                    }
-                    else if (wParam.ToInt32() == Native.WM_KEYUP)
-                    {
-                        f12Held = false;
-                        if (!f12Fired)
-                        {
-                            f12Fired = true;
-                            Emit(CommandNames.F12Tap);
-                        }
-                    }
-                    return (IntPtr)1;   // F12 больше никто не должен получать
-                }
                 // --- Win+M и Ctrl+Alt+M: снимок активного окна ---
                 // Условие: M, зажата Win (или Ctrl+Alt) и не зажаты прочие модификаторы.
                 if (k.vkCode == 0x4D)
@@ -1318,7 +1345,10 @@ namespace ShotTool
                 using (Bitmap bmp = new Bitmap(vs.Width, vs.Height))
                 {
                     using (Graphics g = Graphics.FromImage(bmp))
+                    {
                         g.CopyFromScreen(vs.Left, vs.Top, 0, 0, new Size(vs.Width, vs.Height));
+                        DrawCursor(g, vs);
+                    }
 
                     Directory.CreateDirectory(ShareXInfo.TempDir);
                     string stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
@@ -1339,6 +1369,34 @@ namespace ShotTool
                 error = ex.Message;
                 return false;
             }
+        }
+        /// <summary>GDI-снимок не содержит курсор — рисуем его сами по хотспоту.</summary>
+        static void DrawCursor(Graphics g, Rectangle vs)
+        {
+            try
+            {
+                Native.CURSORINFO ci = new Native.CURSORINFO();
+                ci.cbSize = Marshal.SizeOf(typeof(Native.CURSORINFO));
+                if (!Native.GetCursorInfo(ref ci)) return;
+                if ((ci.flags & 1) == 0) return;   // CURSOR_SHOWING
+
+                Native.ICONINFO ii;
+                if (!Native.GetIconInfo(ci.hCursor, out ii)) return;
+                try
+                {
+                    int x = ci.ptScreenPos.X - vs.Left - ii.xHotspot;
+                    int y = ci.ptScreenPos.Y - vs.Top - ii.yHotspot;
+                    IntPtr hdc = g.GetHdc();
+                    try { Native.DrawIconEx(hdc, x, y, ci.hCursor, 0, 0, 0, IntPtr.Zero, 0x0003); }
+                    finally { g.ReleaseHdc(hdc); }
+                }
+                finally
+                {
+                    if (ii.hbmMask != IntPtr.Zero) Native.DeleteObject(ii.hbmMask);
+                    if (ii.hbmColor != IntPtr.Zero) Native.DeleteObject(ii.hbmColor);
+                }
+            }
+            catch { }
         }
     }
     /// <summary>
@@ -1389,6 +1447,9 @@ namespace ShotTool
                             g.CopyFromScreen(pt.X, pt.Y, 0, 0, new Size(cw, ch));
                     }
 
+                    using (Graphics g = Graphics.FromImage(bmp))
+                        DrawCursorIfInside(g, pt.X, pt.Y, cw, ch);
+
                     Directory.CreateDirectory(ShareXInfo.TempDir);
                     string stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
                     string path = Path.Combine(ShareXInfo.TempDir, stamp + ".png");
@@ -1408,6 +1469,37 @@ namespace ShotTool
                 error = ex.Message;
                 return false;
             }
+        }
+
+        /// <summary>Рисует реальный курсор Windows, если он попал в снимаемую область.</summary>
+        static void DrawCursorIfInside(Graphics g, int left, int top, int width, int height)
+        {
+            try
+            {
+                Native.CURSORINFO ci = new Native.CURSORINFO();
+                ci.cbSize = Marshal.SizeOf(typeof(Native.CURSORINFO));
+                if (!Native.GetCursorInfo(ref ci)) return;
+                if ((ci.flags & 1) == 0) return;   // CURSOR_SHOWING
+
+                Native.ICONINFO ii;
+                if (!Native.GetIconInfo(ci.hCursor, out ii)) return;
+                try
+                {
+                    int x = ci.ptScreenPos.X - left - ii.xHotspot;
+                    int y = ci.ptScreenPos.Y - top - ii.yHotspot;
+                    if (x < -8 || y < -8 || x > width || y > height) return;
+
+                    IntPtr hdc = g.GetHdc();
+                    try { Native.DrawIconEx(hdc, x, y, ci.hCursor, 0, 0, 0, IntPtr.Zero, 0x0003); }
+                    finally { g.ReleaseHdc(hdc); }
+                }
+                finally
+                {
+                    if (ii.hbmMask != IntPtr.Zero) Native.DeleteObject(ii.hbmMask);
+                    if (ii.hbmColor != IntPtr.Zero) Native.DeleteObject(ii.hbmColor);
+                }
+            }
+            catch { }
         }
     }
     /// <summary>
@@ -3043,6 +3135,9 @@ namespace ShotTool
                 return;
             }
 
+            // Патч ShareX применяем до запуска трея (приложение уже с правами администратора).
+            Editor.Patched = ShareXPatch.EnsureApplied();
+
             bool created;
             using (System.Threading.Mutex mutex = new System.Threading.Mutex(true, "Local\\ShotTool.Instance", out created))
             {
@@ -3056,8 +3151,6 @@ namespace ShotTool
         }
     }
 }
-
-
 
 
 

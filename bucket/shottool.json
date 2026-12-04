@@ -1,6 +1,6 @@
 {
   "version": "1.7.0",
-  "description": "Tray helper for HONOR laptops: screen/window/browser screenshots, a two-column list of recent screenshots and downloads with previews, touchpad swipe actions and ShareX editor shortcuts.",
+  "description": "Tray helper for HONOR laptops: screenshots of screen/window/browser page, lists of recent screenshots, downloads and Claude files, touchpad swipes and ShareX editor shortcuts. Installs a patched ShareX editor (opens in crop mode without toolbars).",
   "homepage": "https://github.com/akork/shottool",
   "license": "MIT",
   "url": "https://github.com/akork/shottool/releases/download/v1.7.0/ShotTool-1.7.0.zip",
@@ -12,8 +12,12 @@
     "Start-Process -FilePath \"$env:SystemRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe\" -Verb RunAs -Wait -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',\"$dir\\uninstall.ps1\")"
   ],
   "notes": [
-    "При установке один раз появится запрос UAC: создаются задачи Планировщика и папка C:\\Program Files\\ShotTool.",
+    "Устанавливает ShareX (зависимость) и накладывает патч на его редактор: редактор открывается с обрезкой и без панелей.",
+    "Один раз появится запрос UAC: создаются задачи Планировщика и папка C:\\Program Files\\ShotTool.",
     "Для снимка окна (Win+M) в ShareX нужна горячая клавиша Win+Ctrl+Alt+Shift+F8 -> ActiveWindow; полный экран ShotTool снимает сам.",
-    "Клавиши редактора: K — обрезка и скрытие панелей, J — кисть, ; — отмена. См. README."
+    "После обновления ShareX патч накладывается заново при старте ShotTool (версия ShareX должна оставаться 22.5)."
+  ],
+  "depends": [
+    "sharex"
   ]
 }

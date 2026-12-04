@@ -38,6 +38,11 @@ namespace ShotTool
         public const string Ping = "ping";
     }
 
+    /// <summary>Метка, которой InputHelper помечает свои синтетические клавиши (LLKHF dwExtraInfo).</summary>
+    static class InputHelperMarker
+    {
+        public const long Value = 0x1A2B3C4E;
+    }
     /// <summary>Включает SeSecurityPrivilege, чтобы пометить пайп средним мандатным уровнем.</summary>
     static class PipePrivileges
     {

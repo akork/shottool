@@ -33,11 +33,14 @@ foreach ($dll in @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase')) {
 }
 $manifest = Join-Path $root 'ShotTool.manifest'
 & $csc /nologo /target:winexe /out:"$pkg\ShotTool.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll `
-    /win32manifest:$manifest /win32icon:"$root\ShotTool.ico" /resource:"$root\ShotTool.ico" @uiaRefs (Join-Path $root 'ShotTool.cs') (Join-Path $root 'DualList.cs') (Join-Path $root 'Touchpad.cs') (Join-Path $root 'Commands.cs') $asm
+    /win32manifest:$manifest /win32icon:"$root\ShotTool.ico" /resource:"$root\ShotTool.ico" @uiaRefs (Join-Path $root 'ShotTool.cs') (Join-Path $root 'DualList.cs') (Join-Path $root 'Touchpad.cs') (Join-Path $root 'Commands.cs') (Join-Path $root 'ShareXPatch.cs') $asm
 if ($LASTEXITCODE -ne 0) { throw "compile failed: $LASTEXITCODE" }
 Remove-Item $asm -Force
 
 Copy-Item (Join-Path $root 'install.ps1') $pkg
+# Патченный редактор ShareX едет вместе с ShotTool.
+Get-ChildItem 'C:\Users\ak\harness\sharex-patch' -Filter 'ShareX.ImageEditor-patched*.dll' -ErrorAction SilentlyContinue |
+    ForEach-Object { Copy-Item $_.FullName (Join-Path $pkg $_.Name) -Force }
 Copy-Item (Join-Path $root 'uninstall.ps1') $pkg
 Copy-Item (Join-Path $root 'CHANGELOG.md') $pkg
 
@@ -64,6 +67,7 @@ if ($Deploy) {
     $stage = Join-Path $env:TEMP 'shottool'
     New-Item -ItemType Directory -Force $stage | Out-Null
     Copy-Item (Join-Path $pkg 'ShotTool.exe') (Join-Path $stage 'ShotTool.exe') -Force
+    Get-ChildItem $pkg -Filter 'ShareX.ImageEditor-patched*.dll' | ForEach-Object { Copy-Item $_.FullName (Join-Path $stage $_.Name) -Force }
     Start-Process 'schtasks.exe' -ArgumentList '/Run','/TN','DeployShotTool' -Wait
     "Deployed via DeployShotTool"
 }
