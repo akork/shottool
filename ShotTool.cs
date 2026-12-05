@@ -1177,16 +1177,47 @@ namespace ShotTool
                 int h = (int)Math.Round(r.Height);
                 if (w < 100 || h < 100) { error = "слишком маленькая область"; return false; }
 
-                Directory.CreateDirectory(ShareXInfo.TempDir);
-                // Имя как у ShareX: дата-время, чтобы файлы сортировались по времени.
-                string stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
-                string path = Path.Combine(ShareXInfo.TempDir, stamp + ".png");
-                int n = 1;
-                while (File.Exists(path))
+                // Сначала печать окна: PrintWindow рисует только содержимое браузера,
+                // чужие окна поверх (редактор, диалоги) кадр не затемняют.
+                Native.RECT client;
+                if (Native.GetClientRect(hwnd, out client))
                 {
-                    path = Path.Combine(ShareXInfo.TempDir, stamp + "-" + n + ".png");
-                    n++;
+                    Native.POINT origin = new Native.POINT();
+                    Native.ClientToScreen(hwnd, ref origin);
+                    int cw = client.Right - client.Left;
+                    int ch = client.Bottom - client.Top;
+                    int lx = x - origin.X;
+                    int ly = y - origin.Y;
+
+                    if (cw > 0 && ch > 0 && lx >= 0 && ly >= 0 && lx + w <= cw && ly + h <= ch)
+                    {
+                        using (Bitmap full = new Bitmap(cw, ch))
+                        {
+                            bool printed;
+                            using (Graphics fg = Graphics.FromImage(full))
+                            {
+                                IntPtr hdc = fg.GetHdc();
+                                try { printed = Native.PrintWindow(hwnd, hdc, 2); }   // PW_RENDERFULLCONTENT
+                                finally { fg.ReleaseHdc(hdc); }
+                            }
+                            Log.Write("page capture: printwindow=" + printed + " " + cw + "x" + ch);
+
+                            if (printed && !IsBlank(full))
+                            {
+                                string printedPath = NextPath();
+                                using (Bitmap crop = full.Clone(new Rectangle(lx, ly, w, h), full.PixelFormat))
+                                {
+                                    crop.Save(printedPath, System.Drawing.Imaging.ImageFormat.Png);
+                                }
+                                file = printedPath;
+                                return true;
+                            }
+                        }
+                    }
                 }
+
+                // Запасной путь — с экрана (окно с GPU-рендерингом может печататься пустым).
+                string path = NextPath();
                 using (Bitmap bmp = new Bitmap(w, h))
                 {
                     using (Graphics g = Graphics.FromImage(bmp))
@@ -1203,6 +1234,41 @@ namespace ShotTool
             }
         }
 
+        /// <summary>Имя файла как у ShareX: дата-время, чтобы файлы сортировались по времени.</summary>
+        static string NextPath()
+        {
+            Directory.CreateDirectory(ShareXInfo.TempDir);
+            string stamp = DateTime.Now.ToString("yyyy-MM-dd_HH-mm-ss");
+            string path = Path.Combine(ShareXInfo.TempDir, stamp + ".png");
+            int n = 1;
+            while (File.Exists(path))
+            {
+                path = Path.Combine(ShareXInfo.TempDir, stamp + "-" + n + ".png");
+                n++;
+            }
+            return path;
+        }
+
+        /// <summary>Пустой кадр (GPU-окно отдаёт чёрный/белый прямоугольник).</summary>
+        static bool IsBlank(Bitmap bmp)
+        {
+            try
+            {
+                double sum = 0;
+                int count = 0;
+                int stepX = Math.Max(1, bmp.Width / 20), stepY = Math.Max(1, bmp.Height / 20);
+                for (int yy = 0; yy < bmp.Height; yy += stepY)
+                    for (int xx = 0; xx < bmp.Width; xx += stepX)
+                    {
+                        Color c = bmp.GetPixel(xx, yy);
+                        sum += (c.R + c.G + c.B) / 3.0;
+                        count++;
+                    }
+                double avg = sum / Math.Max(1, count);
+                return avg < 3 || avg > 252;
+            }
+            catch { return true; }
+        }
         static System.Windows.Rect? FindPage(System.Windows.Automation.AutomationElement root)
         {
             var condition = new System.Windows.Automation.PropertyCondition(
