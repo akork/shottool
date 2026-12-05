@@ -1821,12 +1821,7 @@ namespace ShotTool
         /// <summary>Финал для наших снимков: буфер обмена и открытие в редакторе ShareX.</summary>
         void FinishCapture(string file)
         {
-            try
-            {
-                using (Image img = Image.FromFile(file)) Clipboard.SetImage(img);
-            }
-            catch (Exception ex) { Log.Write("clipboard: " + ex.Message); }
-
+            // В буфер ничего не кладём: он заполнится итоговым снимком по жесту «три пальца вниз».
             Log.Write("captured: " + file);
 
             try
@@ -2558,7 +2553,7 @@ namespace ShotTool
                 { "J", "Принудительно показать панели и выбрать «от руки»" },
                 { "; и клавиша Меню", "Отмена последнего действия (кроме поля ввода текста)" },
                 { "3 пальца вверх (Ctrl+Alt+Shift+F6)", "Закрыть редактор без сохранения из любого состояния" },
-                { "3 пальца вниз (Ctrl+Alt+Shift+F7)", "Сохранить, как Enter (Continue)" }
+                { "3 пальца вниз (Ctrl+Alt+Shift+F7)", "Итог в буфер, затем сохранить и закрыть" }
             });
 
             AddInfoGroup(list, "ShotTool — иконка в трее и списки", new string[,]
@@ -2976,13 +2971,12 @@ namespace ShotTool
         static void Main(string[] args)
         {
             // Режим по требованию (например, удержание клавиши в InputHelper):
-            // снимок всего экрана и открытие редактора, без трея и хука.
+            // снимок всего экрана и открытие редактора, без трея и хука (буфер не трогаем).
             if (args.Length > 0 && string.Equals(args[0], "--fullshot", StringComparison.OrdinalIgnoreCase))
             {
                 string file, error;
                 if (ScreenCapture.TryCapture(out file, out error))
                 {
-                    try { using (Image img = Image.FromFile(file)) Clipboard.SetImage(img); } catch { }
                     try
                     {
                         Process.Start(ShareXInfo.Exe, "-ImageEditor \"" + file + "\"");
