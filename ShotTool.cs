@@ -1208,17 +1208,31 @@ namespace ShotTool
             var condition = new System.Windows.Automation.PropertyCondition(
                 System.Windows.Automation.AutomationElement.ControlTypeProperty,
                 System.Windows.Automation.ControlType.Document);
-            var docEl = root.FindFirst(System.Windows.Automation.TreeScope.Descendants, condition);
-            if (docEl == null) return null;
-            System.Windows.Rect doc = docEl.Current.BoundingRectangle;
-            if (doc.Width < 100 || doc.Height < 100) return null;
-            if (doc.Left < 0 || doc.Top < 0) return null;
+
+            // В браузере несколько Document (вкладки), часть может быть скрыта или нулевой.
+            // Берём самый крупный видимый прямоугольник в пределах экрана.
+            var docs = root.FindAll(System.Windows.Automation.TreeScope.Descendants, condition);
+            Log.Write("page capture: documents=" + docs.Count);
+
+            System.Windows.Rect? best = null;
+            double bestArea = 0;
+            foreach (System.Windows.Automation.AutomationElement doc in docs)
+            {
+                System.Windows.Rect r = doc.Current.BoundingRectangle;
+                if (r.Width < 100 || r.Height < 100) continue;
+                if (r.Left < 0 || r.Top < 0) continue;
+                double area = r.Width * r.Height;
+                if (area > bestArea)
+                {
+                    bestArea = area;
+                    best = r;
+                }
+            }
 
             // Ничего не отрезаем: прямоугольник документа уже равен области страницы
             // (боковая панель Zen слева в него не входит, сверху страница начинается с 16 px).
-            return doc;
+            return best;
         }
-
     }
 
     /// <summary>Слоистое окно-превью: картинка кладётся в DIB-секцию и композитится DWM целиком.</summary>
