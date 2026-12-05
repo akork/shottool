@@ -501,7 +501,8 @@ namespace ShotTool
             catch { }
         }
         /// <summary>Ищет видимое окно редактора ShareX, сверяя окна по PID процесса (быстро).</summary>
-        static IntPtr FindEditorWindow()
+        /// <summary>Видимое окно редактора ShareX (первое найденное) или IntPtr.Zero.</summary>
+        public static IntPtr FindEditorWindow()
         {
             IntPtr found = IntPtr.Zero;
 
@@ -711,6 +712,7 @@ namespace ShotTool
         DateTime lastDown = DateTime.MinValue;
         DateTime lastWinM = DateTime.MinValue;
         DateTime lastGesture = DateTime.MinValue;
+        DateTime lastSharexHotkey = DateTime.MinValue;
         DateTime lastComma = DateTime.MinValue;
 
         public IntPtr Handle { get { return handle; } }
@@ -793,6 +795,32 @@ namespace ShotTool
                     }
                 }
 
+                // --- Хоткеи ShareX забираем себе: снимок делаем нашим захватом ---
+                // Ctrl+Alt+Shift+F10 — полный экран, Ctrl+Alt+Shift+F9 — окно,
+                // Win+Ctrl+Alt+Shift+F8 — окно (хоткеи ShareX). Иначе редактор открывает
+                // ShareX и итоговый буфер по жесту не попадает.
+                if (k.vkCode == 0x79 || k.vkCode == 0x78 || k.vkCode == 0x77)
+                {
+                    bool hctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
+                    bool halt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
+                    bool hshift = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
+                    bool hwin = (Native.GetAsyncKeyState(0x5B) & 0x8000) != 0;
+
+                    bool full = hctrl && halt && hshift && !hwin && k.vkCode == 0x79;
+                    bool window = (hctrl && halt && hshift && !hwin && k.vkCode == 0x78)
+                               || (hctrl && halt && hshift && hwin && k.vkCode == 0x77);
+
+                    if (full || window)
+                    {
+                        if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastSharexHotkey).TotalMilliseconds > 300)
+                        {
+                            lastSharexHotkey = DateTime.Now;
+                            if (full) Emit(CommandNames.FullScreen);
+                            else Emit(CommandNames.Window);
+                        }
+                        return (IntPtr)1;
+                    }
+                }
                 // --- Win+, : снимок всего экрана; Win+. : снимок страницы браузера ---
                 if (k.vkCode == 0xBC || k.vkCode == 0xBE)
                 {
@@ -1533,6 +1561,8 @@ namespace ShotTool
         ContextMenuStrip menu;
         DualListControl listControl;
         DateTime lastListOpen = DateTime.MinValue;
+        IntPtr lastExternalEditor = IntPtr.Zero;
+        int foregroundTick;
         DateTime lastLongPressAt = DateTime.MinValue;
         System.Windows.Forms.Timer hookWatch;
         CommandServer commandServer;
@@ -1869,6 +1899,22 @@ namespace ShotTool
             catch { }
 
             lastAppWindow = h;
+
+            // Редактор, открытый самим ShareX (его хоткеем), не получает фокус от нас —
+            // выводим новый редактор на передний план один раз, чтобы жест «вниз» до него дошёл.
+            if (++foregroundTick % 4 == 0)
+            {
+                IntPtr editor = Editor.FindEditorWindow();
+                if (editor != IntPtr.Zero && editor != lastExternalEditor)
+                {
+                    lastExternalEditor = editor;
+                    if (Native.GetForegroundWindow() != editor)
+                    {
+                        Editor.ForceForeground(editor);
+                        Log.Write("external editor focused");
+                    }
+                }
+            }
         }
 
         /// <summary>
