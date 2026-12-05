@@ -3,6 +3,19 @@
 Все заметные изменения проекта. Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
 
+## [1.9.14] - 2026-12-05
+
+### Added
+
+- Команда `window` (`\\.\pipe\ShotTool.command` и файловая очередь): снимок активного окна
+  нашим захватом. Буфер обмена заполняется сразу, а не через 2–6 секунд, как при снимке окна
+  силами ShareX (у него «Preparing → Image copied to clipboard» занимает секунды).
+  InputHelper может слать `window` вместо хоткея ShareX.
+
+### Changed
+
+- Фокус редактора ShareX: ищем окна ShareX и ShareX.ImageEditor, принудительно выводим наверх
+  на передний план и удерживаем фокус 1.5 секунды после появления.
 ## [1.9.12] - 2026-12-05
 
 ### Changed

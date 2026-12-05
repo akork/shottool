@@ -202,6 +202,13 @@ namespace ShotTool
         public static extern bool SetForegroundWindow(IntPtr hWnd);
         [DllImport("user32.dll")]
         public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool attach);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+        public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        public static readonly IntPtr HWND_NOTOPMOST = new IntPtr(-2);
+        public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_NOSIZE = 0x0001;
+        public const uint SWP_SHOWWINDOW = 0x0040;
         [DllImport("kernel32.dll")]
         public static extern uint GetCurrentThreadId();
         [DllImport("user32.dll")]
@@ -475,10 +482,18 @@ namespace ShotTool
         {
             try
             {
+                if (Native.IsIconic(hwnd)) Native.ShowWindow(hwnd, 9); // SW_RESTORE
+                Native.ShowWindow(hwnd, 5);                            // SW_SHOW
+                Native.SetWindowPos(hwnd, Native.HWND_TOPMOST, 0, 0, 0, 0,
+                    Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_SHOWWINDOW);
+                Native.SetWindowPos(hwnd, Native.HWND_NOTOPMOST, 0, 0, 0, 0,
+                    Native.SWP_NOMOVE | Native.SWP_NOSIZE | Native.SWP_SHOWWINDOW);
+
                 uint pid;
                 uint targetThread = Native.GetWindowThreadProcessId(hwnd, out pid);
                 uint ourThread = Native.GetCurrentThreadId();
                 Native.AttachThreadInput(ourThread, targetThread, true);
+                Native.BringWindowToTop(hwnd);
                 Native.SetForegroundWindow(hwnd);
                 Native.SetFocus(hwnd);
                 Native.AttachThreadInput(ourThread, targetThread, false);
@@ -491,7 +506,11 @@ namespace ShotTool
             IntPtr found = IntPtr.Zero;
 
             HashSet<uint> sharex = new HashSet<uint>();
-            foreach (Process p in Process.GetProcessesByName("ShareX")) sharex.Add((uint)p.Id);
+            foreach (Process p in Process.GetProcesses())
+            {
+                string n = p.ProcessName;
+                if (n.StartsWith("ShareX", StringComparison.OrdinalIgnoreCase)) sharex.Add((uint)p.Id);
+            }
             if (sharex.Count == 0) return IntPtr.Zero;
 
             Native.EnumWindows(delegate(IntPtr h, IntPtr l)
@@ -519,27 +538,36 @@ namespace ShotTool
         public static void FocusEditorWhenOpen()
         {
             System.Diagnostics.Stopwatch sw = System.Diagnostics.Stopwatch.StartNew();
-            DateTime end = DateTime.Now.AddSeconds(10);
+            DateTime end = DateTime.Now.AddSeconds(12);
+            IntPtr last = IntPtr.Zero;
             while (DateTime.Now < end)
             {
                 IntPtr h = FindEditorWindow();
-                if (h != IntPtr.Zero)
+                if (h == IntPtr.Zero) { System.Threading.Thread.Sleep(50); continue; }
+                if (h != last)
                 {
+                    last = h;
                     Log.Write("editor window found at " + sw.ElapsedMilliseconds + "ms");
-                    // Активируем редактор принудительно, без долгого ожидания фокуса.
-                    ForceForeground(h);
-                    DateTime focusEnd = DateTime.Now.AddMilliseconds(500);
-                    while (DateTime.Now < focusEnd && Native.GetForegroundWindow() != h)
-                    {
-                        ForceForeground(h);
-                        System.Threading.Thread.Sleep(20);
-                    }
-
-                    Log.Write("editor focus at " + sw.ElapsedMilliseconds + "ms");
-                    Log.Write("editor ready: crop, toolbars hidden");
-                    return;
                 }
-                System.Threading.Thread.Sleep(50);
+
+                // The editor can create its real window late. Keep it in front
+                // for a short settle window instead of trusting the first hit.
+                DateTime settle = DateTime.Now.AddMilliseconds(1500);
+                while (DateTime.Now < settle)
+                {
+                    ForceForeground(h);
+                    if (Native.GetForegroundWindow() == h)
+                    {
+                        System.Threading.Thread.Sleep(80);
+                        if (Native.GetForegroundWindow() == h)
+                        {
+                            Log.Write("editor focus at " + sw.ElapsedMilliseconds + "ms");
+                            Log.Write("editor ready: crop, toolbars hidden");
+                            return;
+                        }
+                    }
+                    System.Threading.Thread.Sleep(25);
+                }
             }
             Log.Write("sharex editor not found for crop shortcut");
         }
@@ -1736,6 +1764,7 @@ namespace ShotTool
             {
                 case CommandNames.FullScreen: ShotFullScreen(); break;
                 case CommandNames.Page: CapturePageOfBrowser(); break;
+                case CommandNames.Window: ShotWindow(); break;
                 case CommandNames.Reset: ResetModifiers(); break;
                 case CommandNames.ListClose: CloseRecentList(); break;
                 case CommandNames.VlcQuit: System.Threading.ThreadPool.QueueUserWorkItem(delegate { Vlc.Quit(); }); break;
@@ -2515,6 +2544,7 @@ namespace ShotTool
             {
                 { "reset — команда от InputHelper", "Сброс зажатых модификаторов и CapsLock" },
                 { "fullscreen — команда от InputHelper", "Снимок всего экрана" },
+                { "window — команда от InputHelper", "Снимок активного окна без смены фокуса" },
                 { "Win+M или Ctrl+Alt+M", "Снимок активного окна без смены фокуса" },
                 { "Win+,", "Снимок всего экрана" },
                 { "Win+.", "Снимок страницы активного браузера" },

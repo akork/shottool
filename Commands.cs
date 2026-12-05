@@ -5,6 +5,7 @@
 // это готовый контракт для InputHelper: одна строка на команду, ответ "ok".
 //
 //   fullscreen        — снимок всего экрана (как удержание назначенной клавиши / Win+,)
+//   window            — снимок активного окна
 //   page              — снимок страницы активного браузера (Win+.)
 //   reset             — сброс зажатых модификаторов и CapsLock (короткое нажатие назначенной клавиши)
 //   editor.crop       — в редакторе ShareX: обрезка + скрыть панели (K)
@@ -29,6 +30,7 @@ namespace ShotTool
     {
         public const string FullScreen = "fullscreen";
         public const string Page = "page";
+        public const string Window = "window";
         public const string Reset = "reset";
         public const string ListClose = "list.close";
         public const string VlcQuit = "vlc.quit";
