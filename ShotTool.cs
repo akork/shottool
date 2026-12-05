@@ -169,6 +169,9 @@ namespace ShotTool
         public static extern bool IsIconic(IntPtr hWnd);
 
         [DllImport("user32.dll")]
+        public static extern bool IsZoomed(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
         public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
 
         [DllImport("user32.dll")]
@@ -332,124 +335,6 @@ namespace ShotTool
         }
     }
 
-    /// <summary>
-    /// Горячие клавиши, которые зарегистрированы в ShareX (HotkeysConfig.json):
-    ///   Ctrl+Alt+Shift+F10 — снимок всего экрана;
-    ///   Ctrl+Alt+Shift+F9  — снимок активного окна;
-    ///   Win+Ctrl+Alt+Shift+F8 — то же окно, но когда физически зажата Win.
-    /// Наша задача — отправить нужную комбинацию в нужный момент.
-    /// </summary>
-    static class ShareXKeys
-    {
-        /// <summary>Полное сочетание Ctrl+Alt+Shift+&lt;key&gt;, когда ничего не зажато.</summary>
-        public static void Send(byte key)
-        {
-            Native.keybd_event(0xA0, 0, 0, IntPtr.Zero);          // Shift down
-            System.Threading.Thread.Sleep(25);
-            Native.keybd_event(0xA2, 0, 0, IntPtr.Zero);          // Ctrl down
-            System.Threading.Thread.Sleep(25);
-            Native.keybd_event(0xA4, 0, 0, IntPtr.Zero);          // Alt down
-            System.Threading.Thread.Sleep(35);
-            Native.keybd_event(key, 0, 0, IntPtr.Zero);
-            System.Threading.Thread.Sleep(35);
-            Native.keybd_event(key, 0, Native.KEYUP, IntPtr.Zero);
-            System.Threading.Thread.Sleep(25);
-            Native.keybd_event(0xA4, 0, Native.KEYUP, IntPtr.Zero);
-            Native.keybd_event(0xA2, 0, Native.KEYUP, IntPtr.Zero);
-            Native.keybd_event(0xA0, 0, Native.KEYUP, IntPtr.Zero);
-            Log.Write("sharex hotkey sent key=0x" + key.ToString("X2"));
-        }
-
-        /// <summary>
-        /// Физически зажаты Ctrl+Alt (вариант Ctrl+Alt+M): досылаем только Shift+F9,
-        /// чтобы не «отпустить» чужие модификаторы.
-        /// </summary>
-        public static void SendWindowFast()
-        {
-            Native.keybd_event(0xA0, 0x2A, 0, IntPtr.Zero);
-            Native.keybd_event(0x78, 0, 0, IntPtr.Zero);
-            Native.keybd_event(0x78, 0, Native.KEYUP, IntPtr.Zero);
-            Native.keybd_event(0xA0, 0x2A, Native.KEYUP, IntPtr.Zero);
-            Log.Write("window capture hotkey sent");
-        }
-
-        /// <summary>
-        /// Физически зажата Win: сначала F24 (система видит «Win+F24» и не открывает
-        /// Пуск на отпускании Win), затем Win+Ctrl+Alt+Shift+F8.
-        /// Инжектированные Ctrl/Alt/Shift отпускаем сразу, физическую Win не трогаем.
-        /// </summary>
-        public static void SendWindowWinFast()
-        {
-            Native.keybd_event(0x87, 0x76, 0, IntPtr.Zero);       // F24 down
-            System.Threading.Thread.Sleep(20);
-            Native.keybd_event(0x87, 0x76, Native.KEYUP, IntPtr.Zero);
-            Native.keybd_event(0xA2, 0x1D, 0, IntPtr.Zero);       // Ctrl down
-            Native.keybd_event(0xA4, 0x38, 0, IntPtr.Zero);       // Alt down
-            Native.keybd_event(0xA0, 0x2A, 0, IntPtr.Zero);       // Shift down
-            Native.keybd_event(0x77, 0, 0, IntPtr.Zero);          // F8 down
-            Native.keybd_event(0x77, 0, Native.KEYUP, IntPtr.Zero);
-            Native.keybd_event(0xA0, 0x2A, Native.KEYUP, IntPtr.Zero);
-            Native.keybd_event(0xA4, 0x38, Native.KEYUP, IntPtr.Zero);
-            Native.keybd_event(0xA2, 0x1D, Native.KEYUP, IntPtr.Zero);
-            Log.Write("win+m window hotkey sent");
-        }
-
-        /// <summary>Запущен ли ShareX (его горячие клавиши регистрирует сам процесс).</summary>
-        public static bool IsRunning()
-        {
-            return Process.GetProcessesByName("ShareX").Length > 0;
-        }
-
-        /// <summary>
-        /// Если ShareX не запущен — поднимаем его через Проводник (чтобы процесс остался
-        /// обычных прав, как при автозапуске) и ждём регистрации горячих клавиш.
-        /// </summary>
-        public static void EnsureRunning()
-        {
-            if (IsRunning()) return;
-            try
-            {
-                // Через explorer.exe, а не Process.Start: наш процесс запущен от админа,
-                // иначе ShareX тоже получил бы повышенные права.
-                Process.Start("explorer.exe", "\"" + ShareXInfo.Exe + "\"");
-            }
-            catch (Exception ex)
-            {
-                Log.Write("sharex start failed: " + ex.Message);
-                return;
-            }
-            DateTime end = DateTime.Now.AddSeconds(15);
-            while (DateTime.Now < end)
-            {
-                if (IsRunning())
-                {
-                    // ShareX регистрирует горячие клавиши не сразу: в логе видно,
-                    // что от появления процесса до HotkeyManager проходит ~2-3 секунды.
-                    System.Threading.Thread.Sleep(4000);
-                    Log.Write("sharex started");
-                    return;
-                }
-                System.Threading.Thread.Sleep(100);
-            }
-            Log.Write("sharex did not start");
-        }
-
-        /// <summary>Ждём, пока пользователь отпустит модификаторы (до 3 секунд).</summary>
-        public static void EnsureModifiersReleased()
-        {
-            DateTime end = DateTime.Now.AddMilliseconds(3000);
-            while (DateTime.Now < end)
-            {
-                bool any = (Native.GetAsyncKeyState(0x5B) & 0x8000) != 0
-                        || (Native.GetAsyncKeyState(0x11) & 0x8000) != 0
-                        || (Native.GetAsyncKeyState(0x12) & 0x8000) != 0
-                        || (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
-                if (!any) return;
-                System.Threading.Thread.Sleep(30);
-            }
-        }
-    }
-
     /// <summary>Работа с окном редактора ShareX (определение, обрезка, отмена).</summary>
     static class Editor
     {
@@ -477,6 +362,17 @@ namespace ShotTool
         }
 
         /// <summary>Ищет видимое окно редактора ShareX среди всех окон процесса ShareX.</summary>
+        /// <summary>Разворачивает окно на весь экран (если ещё не развёрнуто).</summary>
+        public static void Maximize(IntPtr hwnd)
+        {
+            try
+            {
+                if (hwnd == IntPtr.Zero) return;
+                if (Native.IsIconic(hwnd)) Native.ShowWindow(hwnd, 9);      // SW_RESTORE
+                if (!Native.IsZoomed(hwnd)) Native.ShowWindow(hwnd, 3);     // SW_MAXIMIZE
+            }
+            catch { }
+        }
         /// <summary>Принудительно выводит окно на передний план (в обход блокировки фокуса).</summary>
         public static void ForceForeground(IntPtr hwnd)
         {
@@ -771,56 +667,21 @@ namespace ShotTool
                         if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastWinM).TotalMilliseconds > 150)
                         {
                             lastWinM = DateTime.Now;
-                            if (ShareXKeys.IsRunning())
+
+                            // Гасим «одинокую» Win, иначе при отпускании откроется Пуск.
+                            System.Threading.ThreadPool.QueueUserWorkItem(delegate
                             {
-                                // ShareX уже работает: шлём сочетание, пока физическая Win ещё зажата.
-                                if (winDown) ShareXKeys.SendWindowWinFast();
-                                else ShareXKeys.SendWindowFast();
-                                Editor.FocusEditorWhenOpens();
-                            }
-                            else
-                            {
-                                // ShareX не запущен: поднимаем его в фоне, ждём отпускания
-                                // модификаторов и только потом шлём обычное сочетание.
-                                System.Threading.ThreadPool.QueueUserWorkItem(delegate
-                                {
-                                    ShareXKeys.EnsureRunning();
-                                    ShareXKeys.EnsureModifiersReleased();
-                                    ShareXKeys.Send(0x78);
-                                    Editor.FocusEditorWhenOpens();
-                                });
-                            }
+                                Native.keybd_event(0x87, 0x76, 0, IntPtr.Zero);
+                                System.Threading.Thread.Sleep(20);
+                                Native.keybd_event(0x87, 0x76, Native.KEYUP, IntPtr.Zero);
+                            });
+
+                            Emit(CommandNames.Window);
                         }
                         return (IntPtr)1;   // гасим M, чтобы Windows не свернула окно
                     }
                 }
 
-                // --- Хоткеи ShareX забираем себе: снимок делаем нашим захватом ---
-                // Ctrl+Alt+Shift+F10 — полный экран, Ctrl+Alt+Shift+F9 — окно,
-                // Win+Ctrl+Alt+Shift+F8 — окно (хоткеи ShareX). Иначе редактор открывает
-                // ShareX и итоговый буфер по жесту не попадает.
-                if (k.vkCode == 0x79 || k.vkCode == 0x78 || k.vkCode == 0x77)
-                {
-                    bool hctrl = (Native.GetAsyncKeyState(0x11) & 0x8000) != 0;
-                    bool halt = (Native.GetAsyncKeyState(0x12) & 0x8000) != 0;
-                    bool hshift = (Native.GetAsyncKeyState(0x10) & 0x8000) != 0;
-                    bool hwin = (Native.GetAsyncKeyState(0x5B) & 0x8000) != 0;
-
-                    bool full = hctrl && halt && hshift && !hwin && k.vkCode == 0x79;
-                    bool window = (hctrl && halt && hshift && !hwin && k.vkCode == 0x78)
-                               || (hctrl && halt && hshift && hwin && k.vkCode == 0x77);
-
-                    if (full || window)
-                    {
-                        if (wParam.ToInt32() == Native.WM_KEYDOWN && (DateTime.Now - lastSharexHotkey).TotalMilliseconds > 300)
-                        {
-                            lastSharexHotkey = DateTime.Now;
-                            if (full) Emit(CommandNames.FullScreen);
-                            else Emit(CommandNames.Window);
-                        }
-                        return (IntPtr)1;
-                    }
-                }
                 // --- Win+, : снимок всего экрана; Win+. : снимок страницы браузера ---
                 if (k.vkCode == 0xBC || k.vkCode == 0xBE)
                 {
@@ -1710,11 +1571,7 @@ namespace ShotTool
                     return;
                 }
                 Log.Write("screen capture failed: " + error);
-
-                // Запасной путь — через ShareX.
-                ShareXKeys.EnsureRunning();
-                ShareXKeys.Send(0x79);
-                Editor.FocusEditorWhenOpens();
+                if (marshal != null) marshal.BeginInvoke((Action)delegate { Notify("Снимок не удался: " + error); });
             });
         }
 
@@ -1828,26 +1685,24 @@ namespace ShotTool
             IntPtr target = lastAppWindow;
             System.Threading.ThreadPool.QueueUserWorkItem(delegate
             {
-                if (target != IntPtr.Zero && Native.IsWindow(target))
+                if (target == IntPtr.Zero || !Native.IsWindow(target))
                 {
-                    string file, error;
-                    if (WindowCapture.TryCapture(target, out file, out error))
-                    {
-                        if (marshal != null)
-                            marshal.BeginInvoke((Action)delegate { FinishCapture(file); });
-                        return;
-                    }
-                    Log.Write("window capture failed: " + error);
+                    Log.Write("window capture: no target window");
+                    if (marshal != null) marshal.BeginInvoke((Action)delegate { Notify("Нет активного окна для снимка"); });
+                    return;
                 }
 
-                // Запасной путь — через ShareX ActiveWindow (если окно уже недоступно).
-                ShareXKeys.EnsureRunning();
-                ShareXKeys.EnsureModifiersReleased();
-                ShareXKeys.Send(0x78);              // Ctrl+Alt+Shift+F9
-                Editor.FocusEditorWhenOpens();
+                string file, error;
+                if (WindowCapture.TryCapture(target, out file, out error))
+                {
+                    if (marshal != null) marshal.BeginInvoke((Action)delegate { FinishCapture(file); });
+                    return;
+                }
+
+                Log.Write("window capture failed: " + error);
+                if (marshal != null) marshal.BeginInvoke((Action)delegate { Notify("Снимок окна не удался: " + error); });
             });
         }
-
         /// <summary>Финал для наших снимков: буфер обмена и открытие в редакторе ShareX.</summary>
         void FinishCapture(string file)
         {
@@ -1913,6 +1768,7 @@ namespace ShotTool
                         Editor.ForceForeground(editor);
                         Log.Write("external editor focused");
                     }
+                    Editor.Maximize(editor);
                 }
             }
         }
