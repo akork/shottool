@@ -1179,15 +1179,15 @@ namespace ShotTool
 
                 // Сначала печать окна: PrintWindow рисует только содержимое браузера,
                 // чужие окна поверх (редактор, диалоги) кадр не затемняют.
-                Native.RECT client;
-                if (Native.GetClientRect(hwnd, out client))
+                Native.RECT win;
+                if (Native.GetWindowRect(hwnd, out win))
                 {
-                    Native.POINT origin = new Native.POINT();
-                    Native.ClientToScreen(hwnd, ref origin);
-                    int cw = client.Right - client.Left;
-                    int ch = client.Bottom - client.Top;
-                    int lx = x - origin.X;
-                    int ly = y - origin.Y;
+                    // PrintWindow рисует окно целиком, с рамкой: начало координат — угол окна,
+                    // поэтому область страницы пересчитываем относительно него, а не клиента.
+                    int cw = win.Right - win.Left;
+                    int ch = win.Bottom - win.Top;
+                    int lx = x - win.Left;
+                    int ly = y - win.Top;
 
                     if (cw > 0 && ch > 0 && lx >= 0 && ly >= 0 && lx + w <= cw && ly + h <= ch)
                     {
