@@ -1,4 +1,4 @@
-// Интерфейс между слоем ввода (клавиатура, мышь, жесты) и слоем действий приложения.
+﻿// Интерфейс между слоем ввода (клавиатура, мышь, жесты) и слоем действий приложения.
 //
 // Слой ввода ничего не знает о снимках, редакторе и списках: он лишь передаёт имя команды.
 // Те же команды можно послать снаружи через именованный пайп \\.\pipe\ShotTool.command —
@@ -7,12 +7,8 @@
 //   fullscreen        — снимок всего экрана (как удержание назначенной клавиши / Win+,)
 //   window            — снимок активного окна
 //   page              — снимок страницы активного браузера (Win+.)
-//   reset             — сброс зажатых модификаторов и CapsLock (короткое нажатие назначенной клавиши)
-//   editor.crop       — в редакторе ShareX: обрезка + скрыть панели (K)
-//   editor.freehand   — в редакторе ShareX: кисть + показать панели (J)
-//   editor.undo       — в редакторе ShareX: Ctrl+Z (; или клавиша Меню)
 //   list.close        — закрыть списки последних файлов (Esc)
-//   vlc.quit          — выход из VLC (жест «три пальца вверх»)
+//   already.running   — второй экземпляр просит показать «уже запущен»
 //   ping              — проверка живой связи
 
 using System;
@@ -31,9 +27,8 @@ namespace ShotTool
         public const string FullScreen = "fullscreen";
         public const string Page = "page";
         public const string Window = "window";
-        public const string Reset = "reset";
         public const string ListClose = "list.close";
-        public const string VlcQuit = "vlc.quit";
+        public const string AlreadyRunning = "already.running";
         public const string Ping = "ping";
     }
 

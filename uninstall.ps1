@@ -9,6 +9,9 @@ Start-Sleep -Milliseconds 600
 Unregister-ScheduledTask -TaskName 'ShotTool' -Confirm:$false
 Unregister-ScheduledTask -TaskName 'RestartShotTool' -Confirm:$false
 Write-Log 'tasks removed'
+Remove-Item (Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs\ShotTool.lnk') -Force
+Remove-Item (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ShotTool.lnk') -Force
+Write-Log 'shortcuts removed'
 Remove-Item 'C:\Program Files\ShotTool' -Recurse -Force
 Write-Log 'files removed'
 'ShotTool removed'

@@ -1,4 +1,4 @@
-param(
+﻿param(
     [string]$Version = '',
     [switch]$UpdateManifest,
     [switch]$Deploy
@@ -23,9 +23,13 @@ $asm = Join-Path $pkg 'AssemblyInfo.cs'
 # Список исходников для окна Info: путь|КБ|строк|описание. Вшивается в exe ресурсом.
 $sourceList = @(
     @{ path = 'ShotTool.cs'; desc = 'Трей, хуки ввода, снимки, меню, окно Info' },
-    @{ path = 'DualList.cs'; desc = 'Многоколоночный список: превью, выбор, свайпы' },
+    @{ path = 'DualList.cs'; desc = 'Многоколоночный список: превью, выбор, свайпы, drag, клавиатура' },
+    @{ path = 'InputLayer.cs'; desc = 'Слой системного ввода: хук клавиатуры, шорткаты, Win' },
+    @{ path = 'MouseHook.cs'; desc = 'Хук мыши приложения: трей и клики мимо списка' },
+    @{ path = 'RenameIcon.cs'; desc = 'Иконки переименования для DualList' },
     @{ path = 'Touchpad.cs'; desc = 'Сырой ввод точпада через Raw Input' },
     @{ path = 'Commands.cs'; desc = 'Интерфейс команд: пайп и файловая очередь' },
+    @{ path = 'Notifications.cs'; desc = 'Переносимый модуль всплывающих уведомлений' },
     @{ path = 'ShareXPatch.cs'; desc = 'Проверка и наложение патча ShareX' },
     @{ path = 'build.ps1'; desc = 'Сборка, zip, манифест Scoop' },
     @{ path = 'install.ps1'; desc = 'Установка в Program Files и задачи Планировщика' },
@@ -52,15 +56,19 @@ $sourceLines | Set-Content $sourceFile -Encoding utf8
 $csc = 'C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { throw "csc.exe not found: $csc" }
 $uiaRefs = @()
-foreach ($dll in @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase')) {
-    $path = Get-ChildItem "C:\Windows\Microsoft.NET\assembly\GAC_MSIL\$dll" -Recurse -Filter "$dll.dll" |
+foreach ($dll in @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase', 'PresentationCore', 'System.Xaml')) {
+    $path = Get-ChildItem "C:\Windows\Microsoft.NET\assembly\GAC_MSIL\$dll" -Recurse -Filter "$dll.dll" -ErrorAction SilentlyContinue |
         Select-Object -First 1 -ExpandProperty FullName
+    if (-not $path) {
+        $wpf = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\WPF\$dll.dll"
+        if (Test-Path $wpf) { $path = $wpf }
+    }
     if (-not $path) { throw "$dll.dll not found in GAC" }
     $uiaRefs += "/r:$path"
 }
 $manifest = Join-Path $root 'ShotTool.manifest'
 & $csc /nologo /target:winexe /out:"$pkg\ShotTool.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll `
-    /win32manifest:$manifest /win32icon:"$root\ShotTool.ico" /resource:"$root\ShotTool.ico" /resource:"$sourceFile" @uiaRefs (Join-Path $root 'ShotTool.cs') (Join-Path $root 'DualList.cs') (Join-Path $root 'Touchpad.cs') (Join-Path $root 'Commands.cs') (Join-Path $root 'ShareXPatch.cs') $asm
+    /win32manifest:$manifest /win32icon:"$root\ShotTool.ico" /resource:"$root\ShotTool.ico" /resource:"$sourceFile" @uiaRefs (Join-Path $root 'ShotTool.cs') (Join-Path $root 'DualList.cs') (Join-Path $root 'RenameIcon.cs') (Join-Path $root 'InputLayer.cs') (Join-Path $root 'MouseHook.cs') (Join-Path $root 'Touchpad.cs') (Join-Path $root 'Commands.cs') (Join-Path $root 'Notifications.cs') (Join-Path $root 'ShareXPatch.cs') $asm
 if ($LASTEXITCODE -ne 0) { throw "compile failed: $LASTEXITCODE" }
 Remove-Item $asm -Force
 Remove-Item $sourceFile -Force -ErrorAction SilentlyContinue

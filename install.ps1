@@ -95,6 +95,23 @@ Register-ScheduledTask -TaskName 'RestartShotTool' `
     -Principal $principal -Settings $settings -Force | Out-Null
 Write-Log 'task RestartShotTool registered'
 
+# Ярлык в общем меню «Пуск» — чтобы приложение находилось поиском Windows.
+$startMenu = Join-Path $env:ProgramData 'Microsoft\Windows\Start Menu\Programs'
+New-Item -ItemType Directory -Force $startMenu | Out-Null
+$lnkPath = Join-Path $startMenu 'ShotTool.lnk'
+$shell = New-Object -ComObject WScript.Shell
+$shortcut = $shell.CreateShortcut($lnkPath)
+$shortcut.TargetPath = $dst
+$shortcut.WorkingDirectory = $dstDir
+$shortcut.IconLocation = "$dst,0"
+$shortcut.Description = 'Снимки экрана, окна и страницы браузера'
+$shortcut.Save()
+Write-Log "start menu shortcut: $lnkPath"
+
+# Старый ярлык в профиле пользователя убираем, чтобы не было дубля.
+$userLnk = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\ShotTool.lnk'
+if (Test-Path $userLnk) { Remove-Item $userLnk -Force }
+
 # Запускаем приложение через задачу Планировщика, а не дочерним процессом:
 # иначе scoop-овский post_install с -Wait ждёт приложение и установка «зависает».
 Start-ScheduledTask -TaskName 'ShotTool'
