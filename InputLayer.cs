@@ -172,8 +172,8 @@ namespace InputLayer
         /// <summary>
         /// Глобальный низкоуровневый хук клавиатуры. Через него обрабатываются:
         ///  отложенная Win (0x5B/0x5C) и «Пуск» по одиночному тапу; Win+, / Win+. /
-        ///  Win+M. Живость хука проверяется по Raw Input реальной клавиатуры
-        ///  (без синтетического ввода).
+        ///  Win+M; альтернативные Ctrl+Alt+Shift+F1/F2/F3 (окно/экран/страница).
+        ///  Живость хука проверяется по Raw Input реальной клавиатуры (без синтетики).
         /// </summary>
         public sealed class InputRouter : IDisposable
         {
@@ -410,6 +410,7 @@ namespace InputLayer
 
 
             DateTime lastCombo = DateTime.MinValue;
+            DateTime lastFCombo = DateTime.MinValue;
 
 
 
@@ -551,6 +552,27 @@ namespace InputLayer
 
                     // Наши собственные инъекции Win пропускаем без обработки.
                     if (k.dwExtraInfo == OurMarker) return InputNative.CallNextHookEx(handle, nCode, wParam, lParam);
+
+                    // ---- Альтернативные снимки: Ctrl+Alt+Shift+F1/F2/F3 ----
+                    // F1 — окно, F2 — весь экран, F3 — страница браузера.
+                    if (wParam.ToInt32() == InputNative.WM_KEYDOWN &&
+                        (k.vkCode == 0x70 || k.vkCode == 0x71 || k.vkCode == 0x72))
+                    {
+                        bool fctrl = (InputNative.GetAsyncKeyState(0x11) & 0x8000) != 0;
+                        bool falt = (InputNative.GetAsyncKeyState(0x12) & 0x8000) != 0;
+                        bool fshift = (InputNative.GetAsyncKeyState(0x10) & 0x8000) != 0;
+                        bool fwin = (InputNative.GetAsyncKeyState(0x5B) & 0x8000) != 0 ||
+                                    (InputNative.GetAsyncKeyState(0x5C) & 0x8000) != 0;
+                        if (fctrl && falt && fshift && !fwin &&
+                            (DateTime.Now - lastFCombo).TotalMilliseconds > 200)
+                        {
+                            lastFCombo = DateTime.Now;
+                            if (k.vkCode == 0x70) Emit(Commands.Window);
+                            else if (k.vkCode == 0x71) Emit(Commands.FullScreen);
+                            else Emit(Commands.Page);
+                            return (IntPtr)1;
+                        }
+                    }
 
                     // ---- Отложенная Win: физическое нажатие не пускаем в систему ----
                     if (k.vkCode == 0x5B || k.vkCode == 0x5C)
