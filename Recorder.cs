@@ -122,6 +122,7 @@ namespace Recording
         static bool stopping;   // идёт штатная остановка: Exited, поднятый WaitForExit на нашем потоке, игнорируем
         static IntPtr job;
         static string currentPath;
+        static string outputPath;
         static string currentDir;
         static RecOptions currentOpts;
         static DateTime t0Local;
@@ -160,6 +161,12 @@ namespace Recording
             string time = ((int)t.TotalHours).ToString("00", CultureInfo.InvariantCulture) + ":" + t.Minutes.ToString("00", CultureInfo.InvariantCulture)
                 + ":" + t.Seconds.ToString("00", CultureInfo.InvariantCulture);
             return F("идёт запись: {0}, {1} fps, {2}", time, o.Fps, RecorderArgs.EncoderTitle(o.Encoder));
+        }
+
+        /// <summary>Файл текущей или последней записи (до переименования — временное имя). Пусто, если файла нет.</summary>
+        public static string OutputPath
+        {
+            get { return outputPath; }
         }
 
         /// <summary>F10: старт или стоп. Пока идёт старт или остановка (до 8 с), повторное нажатие игнорируется.</summary>
@@ -520,6 +527,7 @@ namespace Recording
             try
             {
                 if (proc != null) FinalizeLocked(true);   // прошлая запись оборвалась, а Exited ещё не обработан
+                outputPath = "";
 
                 string rejected;
                 string ff = ResolveFfmpeg(out rejected);
@@ -586,6 +594,7 @@ namespace Recording
             tFirstLocal = DateTime.MinValue;
             Interlocked.Exchange(ref firstFrameSeen, 0);
             currentPath = Path.Combine(currentDir, "rec-" + t0Local.ToString("yyyy-MM-dd_HH-mm-ss") + ".mp4");
+            outputPath = currentPath;
             o.CreationTime = Iso(t0Local);
             o.OutputPath = currentPath;
 
@@ -817,6 +826,7 @@ namespace Recording
                 catch { }
                 if (!File.Exists(currentPath))
                 {
+                    outputPath = "";
                     LogLine("recorder: no output file " + currentPath + ", ffmpeg exit code " + exitCode);
                     UserNotify(T("Запись не получилась: файл не создан (см. журнал)"), true);
                     return;
@@ -839,6 +849,7 @@ namespace Recording
                     }
                 }
                 catch (Exception ex) { LogLine("recorder rename ERR " + ex.Message); }
+                outputPath = File.Exists(finalPath) ? finalPath : "";
                 long size = 0;
                 try { if (File.Exists(finalPath)) size = new FileInfo(finalPath).Length; } catch { }
                 int fps = o == null ? 120 : o.Fps;

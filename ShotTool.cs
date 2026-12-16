@@ -709,6 +709,61 @@ namespace ShotTool
             }
         }
 
+        /// <summary>Иконка записи: тёмная плитка и красный кружок; frame 0 — залит, frame 1 — кольцо (мигание).</summary>
+        public static Icon CreateRecording(int size, int frame)
+        {
+            int big = Math.Max(size, 16) * 3;
+            using (Bitmap canvas = new Bitmap(big, big))
+            {
+                using (Graphics g = Graphics.FromImage(canvas))
+                {
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.Clear(Color.Transparent);
+                    DrawRecording(g, big / 120f, frame);
+                }
+
+                using (Bitmap small = new Bitmap(size, size))
+                {
+                    using (Graphics g = Graphics.FromImage(small))
+                    {
+                        g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                        g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                        g.DrawImage(canvas, 0, 0, size, size);
+                    }
+
+                    IntPtr handle = small.GetHicon();
+                    try
+                    {
+                        using (Icon temp = Icon.FromHandle(handle)) return (Icon)temp.Clone();
+                    }
+                    finally { Native.DestroyIcon(handle); }
+                }
+            }
+        }
+
+        static void DrawRecording(Graphics g, float s, int frame)
+        {
+            using (Brush tile = new SolidBrush(Color.FromArgb(34, 34, 34)))
+            using (GraphicsPath shape = Rounded.Rect(0, 0, 120 * s, 120 * s, 24 * s))
+            {
+                g.FillPath(tile, shape);
+            }
+
+            float d = 58 * s;
+            float x = 60 * s - d / 2f;
+            float y = 60 * s - d / 2f;
+            if (frame == 0)
+            {
+                using (Brush red = new SolidBrush(Color.FromArgb(232, 56, 56)))
+                    g.FillEllipse(red, x, y, d, d);
+            }
+            else
+            {
+                using (Pen ring = new Pen(Color.FromArgb(170, 56, 56), 9 * s))
+                    g.DrawEllipse(ring, x + 5 * s, y + 5 * s, d - 10 * s, d - 10 * s);
+            }
+        }
+
         /// <summary>Рисует вариант в координатах 120×120 с масштабом s.</summary>
         static void Draw(Graphics g, int variant, float s, float scale)
         {
@@ -1358,11 +1413,73 @@ namespace ShotTool
         }
     }
 
+    /// <summary>Красная полоса внизу списка во время записи; клик останавливает запись.</summary>
+    sealed class RecordingBar : Control
+    {
+        public Action Clicked;
+        static readonly Font BarFont = new Font(SystemFonts.MenuFont, FontStyle.Bold);
+        bool hover;
+
+        public RecordingBar()
+        {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
+                | ControlStyles.ResizeRedraw, true);
+            SetStyle(ControlStyles.Selectable, false);
+            TabStop = false;
+            Cursor = Cursors.Hand;
+            Font = BarFont;
+            Height = BarFont.Height + 14;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            Color bg = hover ? Color.FromArgb(168, 48, 48) : Color.FromArgb(140, 40, 40);
+            using (SolidBrush brush = new SolidBrush(bg)) e.Graphics.FillRectangle(brush, ClientRectangle);
+            TextRenderer.DrawText(e.Graphics, "●  Идёт запись — нажмите, чтобы остановить", BarFont, ClientRectangle,
+                Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
+        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button == MouseButtons.Left)
+            {
+                Action h = Clicked;
+                if (h != null) h();
+            }
+        }
+    }
+
     /// <summary>Окно списка: перехватывает диалоговые клавиши (стрелки, Tab, Enter, Esc)
     /// до того, как WinForms использует их для навигации по контролам.</summary>
     sealed class ListHostForm : Form
     {
         public Func<Keys, bool> KeyHandler;
+        public Size ListSize;
+        public RecordingBar RecordingBar;
+
+        /// <summary>Показать/убрать красную полосу записи; окно растёт вверх, нижний край остаётся на месте.</summary>
+        public void ApplyRecording(bool on)
+        {
+            if (RecordingBar == null || ListSize.Width <= 0) return;
+            bool wasVisible = Visible;
+            int oldHeight = Height;
+            RecordingBar.Visible = on;
+            RecordingBar.SetBounds(0, ListSize.Height, ListSize.Width, RecordingBar.Height);
+            RecordingBar.BringToFront();
+            ClientSize = new Size(ListSize.Width, ListSize.Height + (on ? RecordingBar.Height : 0));
+            if (wasVisible) Top -= Height - oldHeight;
+            try
+            {
+                IntPtr rgn = Native.CreateRoundRectRgn(0, 0, Width + 1, Height + 1, 36, 36);
+                Region = Region.FromHrgn(rgn);
+            }
+            catch { }
+            Log.Write("list recording bar=" + (on ? "on" : "off") + " size=" + Width + "x" + Height);
+        }
 
         protected override bool ProcessDialogKey(Keys keyData)
         {
@@ -1382,6 +1499,10 @@ namespace ShotTool
         readonly NotifyIcon tray;
         Timer shellTimer;
         Timer fgTimer;
+        System.Windows.Forms.Timer recAnimTimer;
+        Icon recordingIconOn;
+        Icon recordingIconOff;
+        bool recordingIconLit = true;
         // Клики по иконке считаем от физического нажатия: System.Threading.Timer
         // не зависит от потока, в котором доставляется событие хука мыши.
         System.Threading.Timer holdTimer;
@@ -1392,6 +1513,7 @@ namespace ShotTool
         string lastTrashed;
         string lastTrashedOriginal;
         DateTime lastListOpen = DateTime.MinValue;
+        bool listOpening;
         IntPtr lastExternalEditor = IntPtr.Zero;
         int foregroundTick;
         DateTime lastLongPressAt = DateTime.MinValue;
@@ -1521,6 +1643,11 @@ namespace ShotTool
 
             ShowTrayWhenShellReady();
             Log.Write("tray started");
+            // Анимация иконки и красная полоса в списке — по состоянию записи.
+            RecorderHost.StateChanged += OnRecordingStateChanged;
+            recAnimTimer = new System.Windows.Forms.Timer();
+            recAnimTimer.Interval = 500;
+            recAnimTimer.Tick += delegate { recordingIconLit = !recordingIconLit; ApplyTrayIcon(); };
             // Список кодеков ffmpeg заранее, чтобы первая запись не ждала проверки.
             System.Threading.ThreadPool.QueueUserWorkItem(delegate { RecorderHost.Warmup(); });
             Notifications.Show("Программа запущена");
@@ -2063,7 +2190,10 @@ namespace ShotTool
             // и никогда не открываем второй список поверх уже открытого (иначе форма
             // успевает закрыться, и Show() падает с ObjectDisposedException).
             if ((DateTime.Now - lastListOpen).TotalMilliseconds < 350) return;
-            if (openLists.Count > 0) return;
+            if (openLists.Count > 0 || listOpening) return;
+            listOpening = true;
+            try
+            {
             lastListOpen = DateTime.Now;
             Log.Write("open lists");
             string plodDir = Path.Combine(ShareXInfo.DownloadsDir, "Claude");
@@ -2131,15 +2261,23 @@ namespace ShotTool
             host.BackColor = SystemColors.Menu;
             host.Padding = Padding.Empty;
             host.AutoScaleMode = AutoScaleMode.None;
-            control.Dock = DockStyle.Fill;
+            control.Dock = DockStyle.None;
+            control.Location = new Point(0, 0);
+            control.Size = target;
             host.Controls.Add(control);
+            host.ListSize = target;
             host.ClientSize = target;
-            try
+
+            // Красная полоса внизу списка, пока идёт запись: клик останавливает запись.
+            RecordingBar recBar = new RecordingBar();
+            recBar.Clicked = delegate
             {
-                IntPtr rgn = Native.CreateRoundRectRgn(0, 0, host.Width + 1, host.Height + 1, 36, 36);
-                host.Region = Region.FromHrgn(rgn);
-            }
-            catch { }
+                Log.Write("recording bar clicked: stop");
+                System.Threading.ThreadPool.QueueUserWorkItem(delegate { RecorderHost.Stop(); });
+            };
+            host.RecordingBar = recBar;
+            host.Controls.Add(recBar);
+            host.ApplyRecording(RecorderHost.IsRecording);
 
             openLists.Clear();
             openLists.Add(host);
@@ -2167,8 +2305,8 @@ namespace ShotTool
                 anchorY = icon.Top;
             }
 
-            int posX = anchorX - control.Width / 2;
-            int posY = anchorY - control.Height - 10;
+            int posX = anchorX - host.Width / 2;
+            int posY = anchorY - host.Height - 10;
             if (posX < wa.Left) posX = wa.Left;
             if (posY < wa.Top) posY = wa.Top;
             if (posX + control.Width > wa.Right) posX = wa.Right - control.Width;
@@ -2211,6 +2349,8 @@ namespace ShotTool
             if (Native.GetForegroundWindow() != host.Handle) Editor.ForceForeground(host.Handle);
             host.Activate();
             control.Focus();
+            }
+            finally { listOpening = false; }
         }
         /// <summary>Скрипт, который держит заголовок вкладки равным текущему каталогу.</summary>
         static string TerminalScript()
@@ -2732,7 +2872,7 @@ namespace ShotTool
         {
             IconStyle.Current = index;
             IconStyle.Save();
-            tray.Icon = Icons.Create(index, Math.Max(16, SystemInformation.SmallIconSize.Width), IconStyle.Percent);
+            ApplyTrayIcon();
             RebuildMenu();
         }
 
@@ -2741,15 +2881,63 @@ namespace ShotTool
         {
             IconStyle.Percent = percent;
             IconStyle.Save();
-            tray.Icon = Icons.Create(IconStyle.Current, Math.Max(16, SystemInformation.SmallIconSize.Width), IconStyle.Percent);
-            // Резервный путь: если глобальный хук мыши не отработал, клик всё равно откроет списки.
-            tray.MouseClick += delegate(object s, MouseEventArgs e)
-            {
-                if (e.Button != MouseButtons.Left) return;
-                if ((DateTime.Now - lastLongPressAt).TotalMilliseconds < 700) return;
-                ShowLists();
-            };
+            ApplyTrayIcon();
             RebuildMenu();
+        }
+
+        /// <summary>Состояние записи из фонового потока — в UI-поток.</summary>
+        void OnRecordingStateChanged()
+        {
+            try
+            {
+                if (marshal != null && !marshal.IsDisposed) marshal.BeginInvoke((Action)UpdateRecordingUi);
+            }
+            catch { }
+        }
+
+        /// <summary>Иконка трея: при записи — мигающий красный кружок, иначе выбранная пользователем.</summary>
+        void ApplyTrayIcon()
+        {
+            if (tray == null) return;
+            int size = Math.Max(16, SystemInformation.SmallIconSize.Width);
+            if (RecorderHost.IsRecording)
+            {
+                EnsureRecordingIcons(size);
+                tray.Icon = recordingIconLit ? recordingIconOn : recordingIconOff;
+            }
+            else
+            {
+                tray.Icon = Icons.Create(IconStyle.Current, size, IconStyle.Percent);
+            }
+        }
+
+        void EnsureRecordingIcons(int size)
+        {
+            if (recordingIconOn != null) return;
+            recordingIconOn = Icons.CreateRecording(size, 0);
+            recordingIconOff = Icons.CreateRecording(size, 1);
+        }
+
+        /// <summary>Начало/конец записи: анимация иконки и красная полоса в открытом списке.</summary>
+        void UpdateRecordingUi()
+        {
+            bool on = RecorderHost.IsRecording;
+            if (on)
+            {
+                recordingIconLit = true;
+                if (recAnimTimer != null) recAnimTimer.Start();
+            }
+            else
+            {
+                if (recAnimTimer != null) recAnimTimer.Stop();
+            }
+            ApplyTrayIcon();
+            foreach (Form form in openLists)
+            {
+                ListHostForm host = form as ListHostForm;
+                if (host != null) host.ApplyRecording(on);
+            }
+            Log.Write("recording ui: " + (on ? "on" : "off"));
         }
 
         /// <summary>Перезапускает Kanata вручную (пункт меню). Автоматически не вызывается.</summary>
@@ -3060,8 +3248,12 @@ namespace ShotTool
                 if (hookWatch != null) hookWatch.Dispose();
                 if (commandServer != null) commandServer.Dispose();
                 if (commandPoll != null) commandPoll.Dispose();
+                RecorderHost.StateChanged -= OnRecordingStateChanged;
+                if (recAnimTimer != null) { recAnimTimer.Stop(); recAnimTimer.Dispose(); recAnimTimer = null; }
                 tray.Visible = false;
                 tray.Dispose();
+                if (recordingIconOn != null) { recordingIconOn.Dispose(); recordingIconOn = null; }
+                if (recordingIconOff != null) { recordingIconOff.Dispose(); recordingIconOff = null; }
             }
             catch { }
             base.ExitThreadCore();
