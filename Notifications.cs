@@ -198,6 +198,8 @@ namespace NotifyUi
         static System.Windows.Forms.Timer timer;
         static bool polledCtrlC;
         static int lastCopyTick;
+        static DateTime copyAgain1;
+        static DateTime copyAgain2;
         static DateTime hideAt;
         static string lastText;
         static DateTime lastTextAt;
@@ -330,8 +332,28 @@ namespace NotifyUi
                     bool c = (Native.GetAsyncKeyState(0x43) & 0x8000) != 0;
                     both = ctrl && c;
                 }
-                if (both && !polledCtrlC && Environment.TickCount - lastCopyTick > 300) instance.CopyFileAtCursor();
+                if (both && !polledCtrlC && Environment.TickCount - lastCopyTick > 300)
+                {
+                    if (instance.CopyFileAtCursor())
+                    {
+                        // Без глобального хука активное окно тоже получит Ctrl+C и может
+                        // перезаписать буфер своим текстом. Повторяем копирование файла
+                        // чуть позже, чтобы в буфере остался именно файл уведомления.
+                        copyAgain1 = DateTime.Now.AddMilliseconds(180);
+                        copyAgain2 = DateTime.Now.AddMilliseconds(500);
+                    }
+                }
                 polledCtrlC = both;
+                if (copyAgain1 != DateTime.MinValue && DateTime.Now >= copyAgain1)
+                {
+                    copyAgain1 = DateTime.MinValue;
+                    instance.CopyFileAtCursor();
+                }
+                if (copyAgain2 != DateTime.MinValue && DateTime.Now >= copyAgain2)
+                {
+                    copyAgain2 = DateTime.MinValue;
+                    instance.CopyFileAtCursor();
+                }
             }
             catch { }
             bool added = false;
