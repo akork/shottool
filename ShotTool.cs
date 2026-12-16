@@ -1770,7 +1770,7 @@ namespace ShotTool
             catch (Exception ex)
             {
                 Log.Write("editor: " + ex.Message);
-                Notify("Снимок: " + Path.GetFileName(file));
+                Notify("Снимок: " + Path.GetFileName(file), file);
             }
         }
 
@@ -2019,6 +2019,11 @@ namespace ShotTool
         void Notify(string text, Action action)
         {
             Notifications.Show(text, action);
+        }
+
+        void Notify(string text, string filePath)
+        {
+            Notifications.Show(text, null, filePath);
         }
 
         /// <summary>Действие по клику на «Программа уже запущена»: курсор на иконку в трее.</summary>
@@ -2975,7 +2980,7 @@ namespace ShotTool
                     files.Add(path);
                     Clipboard.SetFileDropList(files);
                     Log.Write("clipboard file: " + path);
-                    if (!silent) Notify("Файл в буфере: " + Path.GetFileName(path));
+                    if (!silent) Notify("Файл в буфере: " + Path.GetFileName(path), path);
                 }
                 catch (Exception ex) { Log.Write("clipboard file: " + ex.Message); }
             });

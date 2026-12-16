@@ -19,7 +19,7 @@ namespace ShotTool
             {
                 // Клик по уведомлению о записи открывает её файл в Проводнике (с выделением).
                 if (!string.IsNullOrEmpty(Recorder.OutputPath))
-                    Notifications.Show(text, delegate { Reveal(Recorder.OutputPath); });
+                    Notifications.Show(text, delegate { Reveal(Recorder.OutputPath); }, Recorder.OutputPath);
                 else
                     Notifications.Show(text);
             };
