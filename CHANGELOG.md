@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+### Added
+
+- Запись экрана перенесена из InputHelper в ShotTool: переносимый модуль `Recorder.cs`
+  (ffmpeg/ddagrab) и связка `RecorderHost.cs`; команды `record.toggle` и `record.stop`
+  (шорткат по-прежнему обрабатывает InputHelper и присылает команду). Настройки —
+  необязательный `%APPDATA%\ShotTool\recorder.txt`; `ffmpeg.exe` кладётся рядом с ShotTool.exe.
 ### Removed
 
 - Глобальный хук клавиатуры ShotTool удалён полностью вместе с модулем `InputLayer.cs`:

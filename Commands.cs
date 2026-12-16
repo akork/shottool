@@ -8,6 +8,8 @@
 //   page              — снимок страницы активного браузера (Win+.)
 //   list.close        — закрыть списки последних файлов (Esc)
 //   already.running   — второй экземпляр просит показать «уже запущен»
+//   record.toggle     — запись экрана: начать или остановить
+//   record.stop       — остановить запись экрана
 //   ping              — проверка живой связи
 
 using System;
@@ -28,6 +30,8 @@ namespace ShotTool
         public const string Window = "window";
         public const string ListClose = "list.close";
         public const string AlreadyRunning = "already.running";
+        public const string RecordToggle = "record.toggle";
+        public const string RecordStop = "record.stop";
         public const string Ping = "ping";
     }
 

@@ -19,6 +19,13 @@ Get-Process ShotTool -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Sleep -Milliseconds 600
 New-Item -ItemType Directory -Force $dstDir | Out-Null
 Copy-Item $Source $dst -Force
+# ffmpeg для записи экрана (рядом с exe; из комплекта или из прежней установки InputHelper).
+$ff = Join-Path $dstDir 'ffmpeg.exe'
+if (-not (Test-Path $ff)) {
+    foreach ($cand in @((Join-Path (Split-Path $Source) 'ffmpeg.exe'), 'C:\Program Files\InputHelper\ffmpeg.exe')) {
+        if (Test-Path $cand) { Copy-Item $cand $ff -Force; Write-Log "ffmpeg copied from $cand"; break }
+    }
+}
 # CHANGELOG рядом с exe: его открывает пункт меню «Версия …».
 $changelog = Join-Path $PSScriptRoot 'CHANGELOG.md'
 if (Test-Path $changelog) { Copy-Item $changelog (Join-Path $dstDir 'CHANGELOG.md') -Force }

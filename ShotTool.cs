@@ -1521,6 +1521,8 @@ namespace ShotTool
 
             ShowTrayWhenShellReady();
             Log.Write("tray started");
+            // Список кодеков ffmpeg заранее, чтобы первая запись не ждала проверки.
+            System.Threading.ThreadPool.QueueUserWorkItem(delegate { RecorderHost.Warmup(); });
             Notifications.Show("Программа запущена");
         }
 
@@ -1607,6 +1609,13 @@ namespace ShotTool
                 case CommandNames.Window: ShotWindow(); break;
 
                 case CommandNames.ListClose: CloseRecentList(); break;
+
+                case CommandNames.RecordToggle:
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate { RecorderHost.Toggle(); });
+                    break;
+                case CommandNames.RecordStop:
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate { RecorderHost.Stop(); });
+                    break;
 
                 case CommandNames.AlreadyRunning:
                     Notify("Программа уже запущена", delegate
@@ -2584,6 +2593,7 @@ namespace ShotTool
                 { "fullscreen — команда от InputHelper", "Снимок всего экрана (Win+,)" },
                 { "window — команда от InputHelper", "Снимок активного окна без смены фокуса (Win+M)" },
                 { "page — команда от InputHelper", "Снимок страницы активного браузера (Win+.)" },
+                { "record.toggle / record.stop — от InputHelper", "Запись экрана: старт/стоп и остановить" },
             });
 
             AddInfoGroup(list, "Редактор ShareX — патч ShareX.ImageEditor", new string[,]
@@ -3034,6 +3044,7 @@ namespace ShotTool
         {
             try
             {
+                if (RecorderHost.IsRecording) RecorderHost.Stop();
                 if (shellTimer != null) shellTimer.Stop();
                 if (holdTimer != null) holdTimer.Dispose();
                 if (fgTimer != null) fgTimer.Stop();

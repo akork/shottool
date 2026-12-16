@@ -20,6 +20,12 @@ Start-Sleep -Milliseconds 600
 New-Item -ItemType Directory -Force $dstDir | Out-Null
 Copy-Item $src $dst -Force
 Get-ChildItem 'C:\Users\ak\AppData\Local\Temp\shottool' -Filter 'ShareX.ImageEditor-patched*.dll' -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName $dstDir -Force }
+# ffmpeg для записи экрана: повышенный процесс берёт его только из защищённой папки рядом с exe.
+$ff = Join-Path $dstDir 'ffmpeg.exe'
+if (-not (Test-Path $ff)) {
+    $cand = 'C:\Program Files\InputHelper\ffmpeg.exe'
+    if (Test-Path $cand) { Copy-Item $cand $ff -Force; Log "ffmpeg copied" }
+}
 Log "copied"
 
 # Ярлык в общем меню «Пуск» — чтобы приложение находилось поиском Windows.
