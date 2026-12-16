@@ -1,21 +1,22 @@
 // ПЕРЕНОСИМЫЙ слой системного ввода: только то, что не связано с GUI приложения.
-// Входит: низкоуровневый хук клавиатуры (шорткаты, отложенная Win, «Пуск» по одиночной Win)
+// Входит: низкоуровневый хук клавиатуры (альтернативные снимки Ctrl+Alt+Shift+F1/F2/F3)
 // и проверка живости хука по Raw Input физической клавиатуры (без синтетического ввода).
 // Не входит: клики мыши по иконке трея, закрытие списка по клику мимо, тачпад — это части
 // графического интерфейса самого приложения (см. MouseHook.cs и Touchpad.cs).
+// Windows-сочетания (Win+, / Win+. / Win+M и отложенная Win с «Пуском») обрабатывает InputHelper;
+// сюда он присылает готовые команды по именованному каналу (см. Commands.cs). Чтобы ShotTool
+// не реагировал на собственные инъекции InputHelper, приложение задаёт InputRouter.IgnoreExtraInfo.
 //
 // Модуль не знает о приложении: наружу отдаются только имена команд (InputRouter.Commands),
-// приложение само решает, что делать. Зависимости — только Win32, WinForms и UIA
-// (System.Windows.Automation).
+// приложение само решает, что делать. Зависимости — только Win32 и WinForms.
 //
 // Подключение в приложении:
 //   Logger.Sink = Log.Write;
 //   InputRouter.IgnoreExtraInfo = otherLayerMarker;                  // если нужно
-//   InputRouter.Ui = myForm;                                        // UI-поток для UIA
+//   InputRouter.Ui = myForm;                                        // UI-поток для Command
 //   router = new InputRouter();
 //   router.Command += HandleCommand;
 //   router.Install();
-//   InputRouter.UiaWarmup();
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -170,216 +171,21 @@ namespace InputLayer
         }
 
         /// <summary>
-        /// Глобальный низкоуровневый хук клавиатуры. Через него обрабатываются:
-        ///  отложенная Win (0x5B/0x5C) и «Пуск» по одиночному тапу; Win+, / Win+. /
-        ///  Win+M; альтернативные Ctrl+Alt+Shift+F1/F2/F3 (окно/экран/страница).
-        ///  Живость хука проверяется по Raw Input реальной клавиатуры (без синтетики).
+        /// Глобальный низкоуровневый хук клавиатуры. Через него обрабатываются только
+        /// альтернативные Ctrl+Alt+Shift+F1/F2/F3 (окно/экран/страница): Windows-сочетания
+        /// (Win+, / Win+. / Win+M, отложенная Win) обрабатывает InputHelper и присылает команды.
+        /// Живость хука проверяется по Raw Input реальной клавиатуры (без синтетики).
         /// </summary>
         public sealed class InputRouter : IDisposable
         {
-            /// <summary>Одиночный Win: синтетическая Win Пуск не открывает, поэтому кликаем кнопку «Пуск».</summary>
-            static System.Threading.Thread uiaThread;
-            static readonly System.Threading.AutoResetEvent uiaSignal = new System.Threading.AutoResetEvent(false);
-            static readonly System.Threading.AutoResetEvent uiaDone = new System.Threading.AutoResetEvent(false);
-            static readonly object uiaSync = new object();
-            static volatile bool uiaResult;
-
             long lastHookInput;
             long lastDeadReport;
             InputSink sink;
             bool rawSeen;
 
-            /// <summary>Первый вызов UIA всегда падает (клиент прогревается) — греем заранее.</summary>
-            public static void UiaWarmup()
-            {
-                var ui = Ui;
-                if (ui == null) return;
-                System.Windows.Forms.Timer warm = new System.Windows.Forms.Timer();
-                int tries = 0;
-                warm.Interval = 300;
-                warm.Tick += delegate
-                {
-                    tries++;
-                    try
-                    {
-                        var tray = System.Windows.Automation.AutomationElement.RootElement.FindFirst(
-                            System.Windows.Automation.TreeScope.Children,
-                            new System.Windows.Automation.PropertyCondition(
-                                System.Windows.Automation.AutomationElement.ClassNameProperty, "Shell_TrayWnd"));
-                        if (tray != null)
-                        {
-                            warm.Stop();
-                            warm.Dispose();
-                            Logger.Write("uia warm ready after " + tries + " tries");
-                        }
-                    }
-                    catch { }
-                    if (tries >= 20) { warm.Stop(); warm.Dispose(); Logger.Write("uia warm failed"); }
-                };
-                warm.Start();
-            }
-            static void OpenStartMenu()
-            {
-                var ui = Ui;
-                if (ui != null && ui.IsHandleCreated)
-                {
-                    try
-                    {
-                        ui.BeginInvoke(new Action(delegate()
-                        {
-                            // Меню уже открыто — закрываем Esc, без UIA и без мыши.
-                            if (StartMenuVisible())
-                            {
-                                InputNative.keybd_event(0x1B, 0x01, 0, IntPtr.Zero);
-                                InputNative.keybd_event(0x1B, 0x01, InputNative.KEYUP, IntPtr.Zero);
-                                Logger.Write("start: esc close");
-                                return;
-                            }
-                            for (int attempt = 0; attempt < 3; attempt++)
-                            {
-                                if (TryUiaToggle()) return;
-                                if (attempt < 2) System.Threading.Thread.Sleep(120);
-                            }
-                            Logger.Write("start: uia failed — skipped");
-                        }));
-                        return;
-                    }
-                    catch { }
-                }
-
-                System.Threading.ThreadPool.QueueUserWorkItem(delegate(object state)
-                {
-                    System.Threading.Thread.Sleep(30);
-                    for (int attempt = 0; attempt < 3; attempt++)
-                    {
-                        if (TryUiaToggle()) return;
-                        System.Threading.Thread.Sleep(120);
-                    }
-                    Logger.Write("start: uia failed — skipped");
-                });
-            }
-
-            /// <summary>Открыт ли Пуск/поиск (по процессу foreground-окна).</summary>
-            static bool StartMenuVisible()
-            {
-                try
-                {
-                    IntPtr h = InputNative.GetForegroundWindow();
-                    if (h == IntPtr.Zero) return false;
-                    uint pid;
-                    InputNative.GetWindowThreadProcessId(h, out pid);
-                    if (pid == 0) return false;
-                    string name = Process.GetProcessById((int)pid).ProcessName;
-                    return name.Equals("StartMenuExperienceHost", StringComparison.OrdinalIgnoreCase)
-                        || name.Equals("SearchHost", StringComparison.OrdinalIgnoreCase)
-                        || name.Equals("SearchApp", StringComparison.OrdinalIgnoreCase);
-                }
-                catch { return false; }
-            }
-            static void EnsureUiaThread()
-            {
-                if (uiaThread != null) return;
-                uiaThread = new System.Threading.Thread(delegate()
-                {
-                    while (true)
-                    {
-                        uiaSignal.WaitOne();
-                        uiaResult = TryUiaToggle();
-                        uiaDone.Set();
-                    }
-                });
-                uiaThread.SetApartmentState(System.Threading.ApartmentState.STA);
-                uiaThread.IsBackground = true;
-                uiaThread.Start();
-            }
-            /// <summary>Открыть Пуск через UIA TogglePattern (без мыши).</summary>
-            static bool TryUiaToggle()
-            {
-                try
-                {
-                    // 1) Прямо по HWND кнопки: обход дерева Shell_TrayWnd иногда не отвечает.
-                    IntPtr trayHwnd = InputNative.FindWindow("Shell_TrayWnd", null);
-                    IntPtr startHwnd = trayHwnd == IntPtr.Zero ? IntPtr.Zero : InputNative.FindWindowEx(trayHwnd, IntPtr.Zero, "Start", null);
-                    if (startHwnd != IntPtr.Zero)
-                    {
-                        var el = System.Windows.Automation.AutomationElement.FromHandle(startHwnd);
-                        if (el != null)
-                        {
-                            object pat;
-                            if (el.TryGetCurrentPattern(System.Windows.Automation.TogglePattern.Pattern, out pat))
-                            {
-                                ((System.Windows.Automation.TogglePattern)pat).Toggle();
-                                Logger.Write("start: uia handle toggle");
-                                return true;
-                            }
-                        }
-                    }
-
-                    // 2) Обход дерева как запасной вариант.
-                    var root = System.Windows.Automation.AutomationElement.RootElement;
-                    var tray = root.FindFirst(System.Windows.Automation.TreeScope.Children,
-                        new System.Windows.Automation.PropertyCondition(
-                            System.Windows.Automation.AutomationElement.ClassNameProperty, "Shell_TrayWnd"));
-                    if (tray == null) { Logger.Write("start: uia no tray"); return false; }
-
-                    System.Windows.Automation.AutomationElement start = null;
-                    string[] names = new string[] { "Start", "Пуск" };
-                    for (int i = 0; i < names.Length && start == null; i++)
-                    {
-                        start = tray.FindFirst(System.Windows.Automation.TreeScope.Descendants,
-                            new System.Windows.Automation.AndCondition(
-                                new System.Windows.Automation.PropertyCondition(
-                                    System.Windows.Automation.AutomationElement.ControlTypeProperty,
-                                    System.Windows.Automation.ControlType.Button),
-                                new System.Windows.Automation.PropertyCondition(
-                                    System.Windows.Automation.AutomationElement.NameProperty, names[i])));
-                    }
-                    if (start == null) { Logger.Write("start: uia no button"); return false; }
-
-                    object pattern2;
-                    if (!start.TryGetCurrentPattern(System.Windows.Automation.TogglePattern.Pattern, out pattern2))
-                    {
-                        Logger.Write("start: uia no toggle");
-                        return false;
-                    }
-                    ((System.Windows.Automation.TogglePattern)pattern2).Toggle();
-                    Logger.Write("start: uia toggle");
-                    return true;
-                }
-                catch (Exception ex) { Logger.Write("start: uia " + ex.Message); return false; }
-            }
-            /// <summary>Клик по окну класса Start (запасной путь, двигает курсор).</summary>
-            static void CloseStartMenuIfOpened()
-            {
-                try
-                {
-                    System.Threading.Thread.Sleep(400);
-                    IntPtr h = InputNative.GetForegroundWindow();
-                    if (h == IntPtr.Zero) return;
-
-                    uint pid;
-                    InputNative.GetWindowThreadProcessId(h, out pid);
-                    string name = null;
-                    try { name = Process.GetProcessById((int)pid).ProcessName; } catch { }
-                    if (name == null) return;
-                    bool shell = name.Equals("StartMenuExperienceHost", StringComparison.OrdinalIgnoreCase)
-                              || name.Equals("SearchHost", StringComparison.OrdinalIgnoreCase)
-                              || name.Equals("SearchApp", StringComparison.OrdinalIgnoreCase);
-                    if (!shell) return;
-
-                    Logger.Write("start menu opened after Win combo — closing");
-                    InputNative.keybd_event(0x1B, 0x01, 0, IntPtr.Zero);
-                    System.Threading.Thread.Sleep(25);
-                    InputNative.keybd_event(0x1B, 0x01, InputNative.KEYUP, IntPtr.Zero);
-                }
-                catch { }
-            }
-
-
             /// <summary>Команда слою действий; имена — в Commands.</summary>
             public event Action<string> Command;
 
-            void HandleCommandWin(string command) { Emit(command); }
 
             void Emit(string command)
             {
@@ -405,20 +211,8 @@ namespace InputLayer
             IntPtr handle = IntPtr.Zero;
             InputNative.HookProc proc;
 
-            DateTime lastWinM = DateTime.MinValue;
-
-
-
-            DateTime lastCombo = DateTime.MinValue;
             DateTime lastFCombo = DateTime.MinValue;
 
-
-
-            static readonly IntPtr OurMarker = (IntPtr)0x53484F54;
-            bool winSwallowed;
-            DateTime winDownAt;
-            bool winForwarded;
-            bool winCombo;
 
             /// <summary>Имена команд, которые модуль отдаёт наружу (совпадают с протоколом приложения).</summary>
             public static class Commands
@@ -432,7 +226,7 @@ namespace InputLayer
                     /// <summary>Инъекции с этой меткой (dwExtraInfo) модуль не обрабатывает.</summary>
             public static IntPtr IgnoreExtraInfo;
 
-            /// <summary>UI-поток с циклом сообщений: на нём безопасно вызывать UIA.</summary>
+            /// <summary>UI-поток с циклом сообщений: туда маршалится Command (Emit).</summary>
             public static System.Windows.Forms.Control Ui;
             /// <summary>Хук потерялся и переустановлен — приложение может восстановить порядок хуков.</summary>
             public event Action HookDead;
@@ -550,8 +344,6 @@ namespace InputLayer
                     System.Threading.Interlocked.Exchange(ref lastHookInput, DateTime.Now.Ticks);
                     if (IgnoreExtraInfo != IntPtr.Zero && k.dwExtraInfo == IgnoreExtraInfo) return InputNative.CallNextHookEx(handle, nCode, wParam, lParam); // инъекции внешнего слоя ввода
 
-                    // Наши собственные инъекции Win пропускаем без обработки.
-                    if (k.dwExtraInfo == OurMarker) return InputNative.CallNextHookEx(handle, nCode, wParam, lParam);
 
                     // ---- Альтернативные снимки: Ctrl+Alt+Shift+F1/F2/F3 ----
                     // F1 — окно, F2 — весь экран, F3 — страница браузера.
@@ -574,102 +366,6 @@ namespace InputLayer
                         }
                     }
 
-                    // ---- Отложенная Win: физическое нажатие не пускаем в систему ----
-                    if (k.vkCode == 0x5B || k.vkCode == 0x5C)
-                    {
-                        bool wCtrl = (InputNative.GetAsyncKeyState(0x11) & 0x8000) != 0;
-                        bool wAlt = (InputNative.GetAsyncKeyState(0x12) & 0x8000) != 0;
-                        bool wShift = (InputNative.GetAsyncKeyState(0x10) & 0x8000) != 0;
-                        if (wParam.ToInt32() == InputNative.WM_KEYDOWN)
-                        {
-                            if (!wCtrl && !wAlt && !wShift)
-                            {
-                                winSwallowed = true; winForwarded = false; winCombo = false;
-                                winDownAt = DateTime.Now;
-                                Logger.Write("win: swallow down");
-                                return (IntPtr)1;
-                            }
-                        }
-                        else if (wParam.ToInt32() == InputNative.WM_KEYUP)
-                        {
-                            if (winSwallowed)
-                            {
-                                if (winForwarded)
-                                {
-                                    InputNative.keybd_event(0x5B, 0x5B, InputNative.KEYUP, OurMarker);
-                                    Logger.Write("win: forward up");
-                                }
-                                else
-                                {
-                                    Logger.Write("win: swallow up (combo=" + winCombo + ")");
-                                    if (!winCombo && (DateTime.Now - winDownAt).TotalMilliseconds < 900)
-                                    {
-                                        Logger.Write("win: tap -> start menu");
-                                        System.Threading.ThreadPool.QueueUserWorkItem(delegate
-                                        {
-                                            System.Threading.Thread.Sleep(40);
-                                            OpenStartMenu();
-                                        });
-                                    }
-                                }
-                                winSwallowed = false; winForwarded = false; winCombo = false;
-                                return (IntPtr)1;
-                            }
-                        }
-                    }
-
-
-
-
-                    // --- Цели с отложенной Win: , / . / M ---
-                    if (winSwallowed && !winForwarded && wParam.ToInt32() == InputNative.WM_KEYDOWN
-                        && k.vkCode != 0x11 && k.vkCode != 0x12 && k.vkCode != 0x10)
-                    {
-                        Logger.Write("win: key vk=0x" + k.vkCode.ToString("X2"));
-                    }
-                    if (winSwallowed && !winForwarded && wParam.ToInt32() == InputNative.WM_KEYDOWN
-                        && (k.vkCode == 0xBC || k.vkCode == 0xBE || k.vkCode == 0x4D)
-                        && (DateTime.Now - lastCombo).TotalMilliseconds > 300)
-                    {
-                        lastCombo = DateTime.Now;
-                        winCombo = true;
-                        if (k.vkCode == 0xBC) HandleCommandWin(Commands.FullScreen);
-                        else if (k.vkCode == 0x4D) HandleCommandWin(Commands.Window);
-                        else HandleCommandWin(Commands.Page);
-                        return (IntPtr)1;
-                    }
-                    // --- Win+M: снимок активного окна ---
-                    // Условие: M, зажата Win и не зажаты прочие модификаторы.
-                    if (k.vkCode == 0x4D)
-                    {
-                        bool winDown = (InputNative.GetAsyncKeyState(0x5B) & 0x8000) != 0;
-                        bool ctrlDown = (InputNative.GetAsyncKeyState(0x11) & 0x8000) != 0;
-                        bool altDown = (InputNative.GetAsyncKeyState(0x12) & 0x8000) != 0;
-                        bool shiftDown = (InputNative.GetAsyncKeyState(0x10) & 0x8000) != 0;
-                        if (winDown && !ctrlDown && !altDown && !shiftDown)
-                        {
-                            if (wParam.ToInt32() == InputNative.WM_KEYDOWN && (DateTime.Now - lastWinM).TotalMilliseconds > 150)
-                            {
-                                lastWinM = DateTime.Now;
-                                Emit(Commands.Window);
-                                System.Threading.ThreadPool.QueueUserWorkItem(delegate { CloseStartMenuIfOpened(); });
-                            }
-                            return (IntPtr)1;   // гасим M, чтобы Windows не свернула окно
-                        }
-                    }
-
-                    // Win нажата, но не наше сочетание — отдаём Win системе и пропускаем клавишу.
-                    if (winSwallowed && !winForwarded && wParam.ToInt32() == InputNative.WM_KEYDOWN
-                        && k.vkCode != 0x11 && k.vkCode != 0x12 && k.vkCode != 0x10)
-                    {
-                        // наши цели обрабатываются ниже как combo
-                        if (k.vkCode != 0xBC && k.vkCode != 0xBE && k.vkCode != 0x4D)
-                        {
-                            InputNative.keybd_event(0x5B, 0x5B, 0, OurMarker);
-                            winForwarded = true;
-                            Logger.Write("win: forward for vk=0x" + k.vkCode.ToString("X2"));
-                        }
-                    }
 
 
                 }

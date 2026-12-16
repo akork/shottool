@@ -1,4 +1,4 @@
-﻿# Changelog
+# Changelog
 
 Все заметные изменения проекта. Формат — [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/),
 версии — [Semantic Versioning](https://semver.org/lang/ru/).
@@ -7,6 +7,12 @@
 
 ### Changed
 
+- Windows-сочетания (Win+, / Win+. / Win+M, отложенная Win и «Пуск» по одиночному тапу Win)
+  перенесены в InputHelper: теперь он перехватывает физическую Win и присылает готовые команды
+  (`fullscreen`, `window`, `page`) по имённому каналу. Из `InputLayer.cs` убраны Win-перехват,
+  UIA-кнопка «Пуск» и `UiaWarmup`; хук ShotTool обрабатывает только альтернативные
+  Ctrl+Alt+Shift+F1/F2/F3. Собственные инъекции InputHelper по-прежнему игнорируются
+  (`InputRouter.IgnoreExtraInfo`).
 - Kanata больше не перезапускается автоматически ни при старте ShotTool, ни после
   восстановления хука: наш хук может стоять в цепочке и раньше неё, а перехваченные
   Windows-сочетания обрабатываются самим приложением. Пункт «Перезапуск Kanata»
