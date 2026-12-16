@@ -1413,64 +1413,23 @@ namespace ShotTool
         }
     }
 
-    /// <summary>Красная полоса внизу списка во время записи; клик останавливает запись.</summary>
-    sealed class RecordingBar : Control
-    {
-        public Action Clicked;
-        static readonly Font BarFont = new Font(SystemFonts.MenuFont, FontStyle.Bold);
-        bool hover;
-
-        public RecordingBar()
-        {
-            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer
-                | ControlStyles.ResizeRedraw, true);
-            SetStyle(ControlStyles.Selectable, false);
-            TabStop = false;
-            Cursor = Cursors.Hand;
-            Font = BarFont;
-            Height = BarFont.Height + 14;
-        }
-
-        protected override void OnPaint(PaintEventArgs e)
-        {
-            Color bg = hover ? Color.FromArgb(168, 48, 48) : Color.FromArgb(140, 40, 40);
-            using (SolidBrush brush = new SolidBrush(bg)) e.Graphics.FillRectangle(brush, ClientRectangle);
-            TextRenderer.DrawText(e.Graphics, "●  Идёт запись — нажмите, чтобы остановить", BarFont, ClientRectangle,
-                Color.White, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
-        }
-
-        protected override void OnMouseEnter(EventArgs e) { hover = true; Invalidate(); base.OnMouseEnter(e); }
-        protected override void OnMouseLeave(EventArgs e) { hover = false; Invalidate(); base.OnMouseLeave(e); }
-
-        protected override void OnMouseDown(MouseEventArgs e)
-        {
-            base.OnMouseDown(e);
-            if (e.Button == MouseButtons.Left)
-            {
-                Action h = Clicked;
-                if (h != null) h();
-            }
-        }
-    }
-
     /// <summary>Окно списка: перехватывает диалоговые клавиши (стрелки, Tab, Enter, Esc)
     /// до того, как WinForms использует их для навигации по контролам.</summary>
     sealed class ListHostForm : Form
     {
         public Func<Keys, bool> KeyHandler;
-        public Size ListSize;
-        public RecordingBar RecordingBar;
+        public DualListControl ListControl;
+        public Action RecordingClick;
 
-        /// <summary>Показать/убрать красную полосу записи; окно растёт вверх, нижний край остаётся на месте.</summary>
+        /// <summary>Показать/убрать красную полосу записи внизу списка; окно растёт вверх.</summary>
         public void ApplyRecording(bool on)
         {
-            if (RecordingBar == null || ListSize.Width <= 0) return;
+            if (ListControl == null) return;
             bool wasVisible = Visible;
             int oldHeight = Height;
-            RecordingBar.Visible = on;
-            RecordingBar.SetBounds(0, ListSize.Height, ListSize.Width, RecordingBar.Height);
-            RecordingBar.BringToFront();
-            ClientSize = new Size(ListSize.Width, ListSize.Height + (on ? RecordingBar.Height : 0));
+            ListControl.SetFooter(on ? "●  Идёт запись — нажмите, чтобы остановить" : "", on ? RecordingClick : null);
+            ListControl.Measure();
+            ClientSize = ListControl.Size;
             if (wasVisible) Top -= Height - oldHeight;
             try
             {
@@ -1478,9 +1437,8 @@ namespace ShotTool
                 Region = Region.FromHrgn(rgn);
             }
             catch { }
-            Log.Write("list recording bar=" + (on ? "on" : "off") + " size=" + Width + "x" + Height);
+            Log.Write("list recording footer=" + (on ? "on" : "off") + " size=" + Width + "x" + Height);
         }
-
         protected override bool ProcessDialogKey(Keys keyData)
         {
             if (KeyHandler != null && KeyHandler(keyData)) return true;
@@ -2249,8 +2207,6 @@ namespace ShotTool
                 catch (Exception ex) { Log.Write("open file: " + ex.Message); }
             };
             listControl = control;
-            control.Measure();
-            Size target = control.Size;   // фиксируем до Dock=Fill
 
             // Безрамочное окно ровно по размеру контрола — без белых полей меню.
             ListHostForm host = new ListHostForm();
@@ -2263,20 +2219,15 @@ namespace ShotTool
             host.AutoScaleMode = AutoScaleMode.None;
             control.Dock = DockStyle.None;
             control.Location = new Point(0, 0);
-            control.Size = target;
             host.Controls.Add(control);
-            host.ListSize = target;
-            host.ClientSize = target;
-
-            // Красная полоса внизу списка, пока идёт запись: клик останавливает запись.
-            RecordingBar recBar = new RecordingBar();
-            recBar.Clicked = delegate
+            host.ListControl = control;
+            host.RecordingClick = delegate
             {
                 Log.Write("recording bar clicked: stop");
+                if (marshal != null) marshal.BeginInvoke((Action)CloseRecentList);
+                else CloseRecentList();
                 System.Threading.ThreadPool.QueueUserWorkItem(delegate { RecorderHost.Stop(); });
             };
-            host.RecordingBar = recBar;
-            host.Controls.Add(recBar);
             host.ApplyRecording(RecorderHost.IsRecording);
 
             openLists.Clear();

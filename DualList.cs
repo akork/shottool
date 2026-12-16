@@ -1163,6 +1163,21 @@ namespace DualListUi
         /// <summary>Разовая подсказка под списком; пустая строка — без неё.</summary>
         public string HintText = "";
 
+        /// <summary>Красная полоса внизу окна (запись экрана); пустая строка — без неё.</summary>
+        public string FooterText = "";
+
+        /// <summary>Клик по красной полосе внизу.</summary>
+        public Action FooterClick;
+        bool footerHover;
+
+        public void SetFooter(string text, Action click)
+        {
+            FooterText = text ?? "";
+            FooterClick = click;
+            footerHover = false;
+            Invalidate();
+        }
+
 
         /// <summary>Клик по файлу; второй аргумент — true для левой колонки.</summary>
         public Action<string, int> Open;
@@ -1396,13 +1411,19 @@ namespace DualListUi
                         w = Math.Max(w, (int)g.MeasureString(Path.GetFileName(f), font).Width + NumWidth + TrashWidth + 20 + BadgeWidth(f));
                 colW = Math.Min(460, Math.Max(260, w));
             }
-            Size = new Size(colW * Math.Max(1, ColumnCount) + Gap * Math.Max(0, ColumnCount - 1), headerH + RowCount * rowH + HintHeight);
+            Size = new Size(colW * Math.Max(1, ColumnCount) + Gap * Math.Max(0, ColumnCount - 1), headerH + RowCount * rowH + HintHeight + FooterHeight);
         }
 
         /// <summary>Высота полосы с разовой подсказкой под строками (0 — подсказки нет).</summary>
         int HintHeight
         {
             get { return string.IsNullOrEmpty(HintText) ? 0 : smallFont.Height + 12; }
+        }
+
+        /// <summary>Высота красной полосы внизу (0 — полосы нет).</summary>
+        int FooterHeight
+        {
+            get { return string.IsNullOrEmpty(FooterText) ? 0 : headerFont.Height + 16; }
         }
 
         int BadgeWidth(string path)
@@ -2126,7 +2147,7 @@ namespace DualListUi
         /// <summary>Справка F1: клавиши и жесты поверх списка; любая клавиша или клик закрывают её.</summary>
         void DrawHelp(Graphics g)
         {
-            Rectangle body = new Rectangle(0, headerH, Width, Height - headerH);
+            Rectangle body = new Rectangle(0, headerH, Width, Height - headerH - FooterHeight);
             using (Brush shade = new SolidBrush(Color.FromArgb(244, DualListPalette.Surface))) g.FillRectangle(shade, body);
             int keyW = (int)(font.Height * 7.2f);
             int line = font.Height + 3;
@@ -2158,11 +2179,26 @@ namespace DualListUi
         {
             int h = HintHeight;
             if (h <= 0) return;
-            Rectangle band = new Rectangle(0, Height - h, Width, h);
+            Rectangle band = new Rectangle(0, Height - FooterHeight - h, Width, h);
             g.FillRectangle(headerBrush, band);
             g.DrawLine(headerLinePen, 0, band.Top, Width, band.Top);
             TextRenderer.DrawText(g, HintText, smallFont, new Rectangle(band.Left + 10, band.Top, band.Width - 20, band.Height),
                 DualListPalette.Muted, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
+        /// <summary>Красная полоса внизу окна: запись идёт, клик останавливает.</summary>
+        void DrawFooter(Graphics g)
+        {
+            int h = FooterHeight;
+            if (h <= 0) return;
+            Rectangle band = new Rectangle(0, Height - h, Width, h);
+            using (Brush brush = new SolidBrush(footerHover ? Color.FromArgb(168, 48, 48) : Color.FromArgb(140, 40, 40)))
+                g.FillRectangle(brush, band);
+            using (Pen sep = new Pen(Color.FromArgb(110, 30, 30), 2f))
+                g.DrawLine(sep, 0, band.Top, Width, band.Top);
+            TextRenderer.DrawText(g, "●  Идёт запись — нажмите, чтобы остановить", headerFont,
+                new Rectangle(band.Left + 12, band.Top, band.Width - 24, band.Height), Color.White,
+                TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
         }
 
         // --- Клавиатура ---
@@ -2646,12 +2682,13 @@ namespace DualListUi
 
             // Строки рисуем с обрезкой по телу списка: въезжающие сверху не залезают на заголовок.
             GraphicsState state = g.Save();
-            g.SetClip(new Rectangle(0, headerH, Width, Height - headerH - HintHeight));
+            g.SetClip(new Rectangle(0, headerH, Width, Height - headerH - HintHeight - FooterHeight));
             for (int c = 0; c < ColumnCount; c++)
                 DrawRows(g, RowX(c), FilesAt(c), c * RowCount);
             g.Restore(state);
             DrawHint(g);
             if (helpVisible) DrawHelp(g);
+            DrawFooter(g);
             if (Trace != null && hoverIndex >= 0 && hoverIndex != tracedHover)
             {
                 tracedHover = hoverIndex;
@@ -2678,7 +2715,7 @@ namespace DualListUi
             {
                 int sx = RowX(c) - Gap;
                 if (selectionAnim <= 0.001f) g.FillRectangle(columnSepBrush, sx, 0, 2, headerH);
-                g.FillRectangle(columnSepBrush, sx, headerH, 2, Math.Max(0, Height - headerH - HintHeight));
+                g.FillRectangle(columnSepBrush, sx, headerH, 2, Math.Max(0, Height - headerH - HintHeight - FooterHeight));
             }
 
             paintFrames++;
@@ -3525,7 +3562,9 @@ namespace DualListUi
                 Invalidate();
             }
 
-            int idx = HitTest(e.Location);
+            bool overFooter = FooterHeight > 0 && e.Y >= Height - FooterHeight;
+            if (overFooter != footerHover) { footerHover = overFooter; Invalidate(); }
+            int idx = overFooter ? -1 : HitTest(e.Location);
             string errorPath = null;
             if (idx >= 0 && ErrorFor != null)
             {
@@ -3547,7 +3586,7 @@ namespace DualListUi
             }
 
             string overBadgePath;
-            Cursor = OverBadge(e.Location, idx, out overBadgePath) ? Cursors.Hand : Cursors.Default;
+            Cursor = overFooter || OverBadge(e.Location, idx, out overBadgePath) ? Cursors.Hand : Cursors.Default;
 
             // Подсветка строки и превью.
             if (idx != hoverIndex)
@@ -3600,6 +3639,7 @@ namespace DualListUi
         {
             restoreHover = -1;
             selectionHover = -1;
+            footerHover = false;
             Invalidate();
             CancelSwipeOnLeave();
             base.OnMouseLeave(e);
@@ -3616,6 +3656,14 @@ namespace DualListUi
             editCancelConsumed = false;
             editGestureEnded = false;
             if (Trace != null) Trace("mouse down button=" + e.Button + " x=" + e.X + " y=" + e.Y + " idx=" + HitTest(e.Location));
+            if (e.Button == MouseButtons.Left && FooterHeight > 0 && e.Y >= Height - FooterHeight && FooterClick != null)
+            {
+                pressIndex = -1;
+                dragging = false;
+                copied = true;
+                FooterClick();
+                return;
+            }
             if (helpVisible)
             {
                 // Первый клик только закрывает справку.
