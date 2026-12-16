@@ -287,7 +287,7 @@ namespace Recording
             string ff = ResolveFfmpeg(out rejected);
             if (ff != null) return F("найден: {0}", ff);
             if (rejected != null)
-                return F("НЕ используется: лежит в пользовательской папке, повышенному процессу его запускать нельзя ({0}). Разрешить: install.ps1 -FfmpegPath \"{0}\"", rejected);
+                return F("НЕ используется: лежит в пользовательской папке, повышенному процессу его запускать нельзя ({0}). Положите ffmpeg.exe рядом с ShotTool.exe или укажите trusted_ffmpeg_path в recorder.txt", rejected);
             return T("не найден (ни в PATH, ни рядом с exe, ни в ffmpeg_path)");
         }
 
@@ -528,7 +528,7 @@ namespace Recording
                     if (rejected != null)
                     {
                         LogLine("recorder: ffmpeg refused, not in a protected folder: " + rejected
-                            + " (allow it: install.ps1 -FfmpegPath \"" + rejected + "\")");
+                            + " (put ffmpeg.exe next to ShotTool.exe or set trusted_ffmpeg_path in recorder.txt)");
                         UserNotify(T("ffmpeg лежит в пользовательской папке, повышенному процессу его запускать нельзя. См. журнал"), true);
                     }
                     else
