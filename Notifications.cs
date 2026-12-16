@@ -892,7 +892,23 @@ namespace NotifyUi
             if (index < 0) index = lines.Count == 1 ? 0 : lines.Count - 1;
             if (index < 0 || index >= lines.Count) return false;
             string path = lines[index].FilePath;
-            if (string.IsNullOrEmpty(path) || !File.Exists(path)) return false;
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                // Строка могла устареть: у начала записи путь до переименования, а после
+                // остановки файл уже называется иначе. Берём последний существующий файл.
+                path = null;
+                for (int i = lines.Count - 1; i >= 0; i--)
+                {
+                    string candidate = lines[i].FilePath;
+                    if (!string.IsNullOrEmpty(candidate) && File.Exists(candidate))
+                    {
+                        path = candidate;
+                        index = i;
+                        break;
+                    }
+                }
+                if (path == null) return false;
+            }
             try
             {
                 DataObject data = new DataObject();
