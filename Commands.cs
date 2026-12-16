@@ -1,7 +1,6 @@
-﻿// Интерфейс между слоем ввода (клавиатура, мышь, жесты) и слоем действий приложения.
+﻿// Интерфейс команд приложения (снимки, списки и т. п.).
 //
-// Слой ввода ничего не знает о снимках, редакторе и списках: он лишь передаёт имя команды.
-// Те же команды можно послать снаружи через именованный пайп \\.\pipe\ShotTool.command —
+// Команды приходят снаружи через именованный пайп \\.\pipe\ShotTool.command —
 // это готовый контракт для InputHelper: одна строка на команду, ответ "ok".
 //
 //   fullscreen        — снимок всего экрана (как удержание назначенной клавиши / Win+,)
@@ -32,11 +31,7 @@ namespace ShotTool
         public const string Ping = "ping";
     }
 
-    /// <summary>Метка, которой InputHelper помечает свои синтетические клавиши (LLKHF dwExtraInfo).</summary>
-    static class InputHelperMarker
-    {
-        public const long Value = 0x1A2B3C4E;
-    }
+
     /// <summary>Включает SeSecurityPrivilege, чтобы пометить пайп средним мандатным уровнем.</summary>
     static class PipePrivileges
     {

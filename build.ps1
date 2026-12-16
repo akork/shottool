@@ -24,7 +24,6 @@ $asm = Join-Path $pkg 'AssemblyInfo.cs'
 $sourceList = @(
     @{ path = 'ShotTool.cs'; desc = 'Трей, хуки ввода, снимки, меню, окно Info' },
     @{ path = 'DualList.cs'; desc = 'Многоколоночный список: превью, выбор, свайпы, drag, клавиатура' },
-    @{ path = 'InputLayer.cs'; desc = 'Слой системного ввода: хук клавиатуры, шорткаты, Win' },
     @{ path = 'MouseHook.cs'; desc = 'Хук мыши приложения: трей и клики мимо списка' },
     @{ path = 'RenameIcon.cs'; desc = 'Иконки переименования для DualList' },
     @{ path = 'Touchpad.cs'; desc = 'Сырой ввод точпада через Raw Input' },
@@ -68,7 +67,7 @@ foreach ($dll in @('UIAutomationClient', 'UIAutomationTypes', 'WindowsBase', 'Pr
 }
 $manifest = Join-Path $root 'ShotTool.manifest'
 & $csc /nologo /target:winexe /out:"$pkg\ShotTool.exe" /r:System.Windows.Forms.dll /r:System.Drawing.dll `
-    /win32manifest:$manifest /win32icon:"$root\ShotTool.ico" /resource:"$root\ShotTool.ico" /resource:"$sourceFile" @uiaRefs (Join-Path $root 'ShotTool.cs') (Join-Path $root 'DualList.cs') (Join-Path $root 'RenameIcon.cs') (Join-Path $root 'InputLayer.cs') (Join-Path $root 'MouseHook.cs') (Join-Path $root 'Touchpad.cs') (Join-Path $root 'Commands.cs') (Join-Path $root 'Notifications.cs') (Join-Path $root 'ShareXPatch.cs') $asm
+    /win32manifest:$manifest /win32icon:"$root\ShotTool.ico" /resource:"$root\ShotTool.ico" /resource:"$sourceFile" @uiaRefs (Join-Path $root 'ShotTool.cs') (Join-Path $root 'DualList.cs') (Join-Path $root 'RenameIcon.cs') (Join-Path $root 'MouseHook.cs') (Join-Path $root 'Touchpad.cs') (Join-Path $root 'Commands.cs') (Join-Path $root 'Notifications.cs') (Join-Path $root 'ShareXPatch.cs') $asm
 if ($LASTEXITCODE -ne 0) { throw "compile failed: $LASTEXITCODE" }
 Remove-Item $asm -Force
 Remove-Item $sourceFile -Force -ErrorAction SilentlyContinue

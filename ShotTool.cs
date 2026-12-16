@@ -1,18 +1,18 @@
 // ShotTool — трей-инструмент для Windows: снимки экрана, окна и страницы браузера,
-// три списка последних файлов, свайпы точпада и переназначение клавиш.
+// три списка последних файлов и свайпы точпада.
 //
 // Что он делает:
 //  1. Снимки: Win+, — весь экран, Win+. — страница активного браузера,
 //     Win+M — активное окно. InputHelper присылает команды по пайпу.
 //     Все снимки открываются в ShareX, который патчен.
 //  2. Windows-сочетания (Win+, / Win+. / Win+M, отложенная Win с «Пуском») перехватывает
-//     InputHelper и присылает сюда готовые команды; наш хук (InputLayer) обрабатывает
-//     только альтернативные снимки Ctrl+Alt+Shift+F1/F2/F3. Оверлеи PowerToys игнорируются.
+//     InputHelper и присылает сюда готовые команды. ShotTool сам клавиатуру глобально
+//     не перехватывает — глобальных хуков клавиатуры нет.
 //  3. Всё поведение редактора — в патче ShareX.ImageEditor: обрезка и скрытые панели
 //     при открытии, F7/Ctrl+C — итог в буфер + сохранить + закрыть, Ctrl+Alt+F8 — закрыть,
 //     K/J — панели и инструменты, ; и Меню — отмена. ShotTool эти клавиши не эмулирует,
 //     только пропускает их в редактор.
-//  4. Порядок хуков: Kanata автоматически не перезапускаем; наш хук может стоять и до неё,
+//  4. Kanata автоматически не перезапускаем и не управляем ей.
 //  5. Левый клик по иконке — окно с тремя колонками: «Скриншоты», «Загрузки» и «Claude»
 //     (модуль DualList.cs): превью, возраст файла, мультивыбор, перетаскивание,
 //     удержание — Проводник, тап с удержанием — терминал, свайпы двумя пальцами.
@@ -34,7 +34,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using DualListUi;
-using InputLayer;
 using NotifyUi;
 
 namespace ShotTool
@@ -1381,8 +1380,6 @@ namespace ShotTool
     class TrayApp : ApplicationContext
     {
         readonly NotifyIcon tray;
-        readonly InputRouter hook;
-        readonly Timer poll;
         Timer shellTimer;
         Timer fgTimer;
         // Клики по иконке считаем от физического нажатия: System.Threading.Timer
@@ -1431,14 +1428,7 @@ namespace ShotTool
                 }
             }
             catch { }
-            Logger.Sink = Log.Write;
-
-            InputRouter.IgnoreExtraInfo = (IntPtr)InputHelperMarker.Value;
-            hook = new InputRouter();
-            hook.Command += HandleCommand;
-            hook.Install();
-
-            // Внешний интерфейс: те же команды можно послать через пайп (для InputHelper).
+            // Внешний интерфейс: команды приходят через пайп и файловую очередь.
             commandServer = new CommandServer();
             commandServer.Handler = HandleCommand;
             commandServer.Start();
@@ -1509,15 +1499,10 @@ namespace ShotTool
             hookWatch.Tick += delegate { if (mouseHook != null) mouseHook.Reinstall(); };
             hookWatch.Start();
 
-            // Живость клавиатурного хука модуль проверяет сам — по Raw Input реальной
-            // клавиатуры, без синтетического ввода (он не давал экрану гаснуть).
-            // Kanata автоматически не перезапускаем: наш хук может стоять и до неё.
-            // Windows-сочетания обрабатывает InputHelper и присылает готовые команды;
-            // наш хук обрабатывает только альтернативные Ctrl+Alt+Shift+F1/F2/F3.
+            // Глобальных хуков клавиатуры приложение не ставит: Windows-сочетания
+            // обрабатывает InputHelper и присылает готовые команды, Kanata не трогаем.
 
             preview = new PreviewPopup();
-            IntPtr previewHandle = preview.Handle;   // создаём окно заранее
-            InputRouter.Ui = preview;
 
             menu = new ContextMenuStrip();
             menu.Opening += delegate { RebuildMenu(); };
@@ -1525,11 +1510,6 @@ namespace ShotTool
             RebuildMenu();
             tray.ContextMenuStrip = menu;
 
-            // Раз в секунду проверяем, что хук установлен (живость ловит Raw Input-детектор модуля).
-            poll = new Timer();
-            poll.Interval = 1000;
-            poll.Tick += delegate { if (hook.Handle == IntPtr.Zero) hook.Install(); };
-            poll.Start();
 
             // Запоминаем последнее «настоящее» окно: клик по трею делает активным таскбар,
             // и без этого ShareX снимал бы панель задач вместо нужного окна.
@@ -2599,19 +2579,11 @@ namespace ShotTool
             list.Columns.Add("Клавиши / действие", 470);
             list.Columns.Add("Что происходит", 700);
 
-            AddInfoGroup(list, "Глобальные — команды InputHelper и сочетания Windows", new string[,]
+            AddInfoGroup(list, "Глобальные — команды от InputHelper (клавиатуру перехватывает он)", new string[,]
             {
-
-                { "Win+,", "Снимок всего экрана" },
-                { "fullscreen — команда от InputHelper", "Снимок всего экрана" },
-                { "window — команда от InputHelper", "Снимок активного окна без смены фокуса" },
-                { "Win+M", "Снимок активного окна без смены фокуса" },
-
-
-
-                { "Win+.", "Снимок страницы активного браузера" },
-                { "Ctrl+Alt+Shift+F1 / F2 / F3", "Окно / весь экран / страница браузера (альтернатива)" },
-
+                { "fullscreen — команда от InputHelper", "Снимок всего экрана (Win+,)" },
+                { "window — команда от InputHelper", "Снимок активного окна без смены фокуса (Win+M)" },
+                { "page — команда от InputHelper", "Снимок страницы активного браузера (Win+.)" },
             });
 
             AddInfoGroup(list, "Редактор ShareX — патч ShareX.ImageEditor", new string[,]
@@ -3072,10 +3044,7 @@ namespace ShotTool
                     foreach (Bitmap b in previewCache.Values) b.Dispose();
                     previewCache.Clear();
                 }
-                poll.Stop();
-                hook.Dispose();
-
-            if (mouseHook != null) mouseHook.Dispose();
+                if (mouseHook != null) mouseHook.Dispose();
                 if (touchpad != null) touchpad.Dispose();
                 if (hookWatch != null) hookWatch.Dispose();
                 if (commandServer != null) commandServer.Dispose();
