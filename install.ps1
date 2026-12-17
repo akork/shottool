@@ -122,5 +122,11 @@ if (Test-Path $userLnk) { Remove-Item $userLnk -Force }
 # Запускаем приложение через задачу Планировщика, а не дочерним процессом:
 # иначе scoop-овский post_install с -Wait ждёт приложение и установка «зависает».
 Start-ScheduledTask -TaskName 'ShotTool'
+# Уведомления рисует отдельный NotifyHub (протокол notifyhub/1). Без него
+# ShotTool работает, но ошибка отправки уведомлений попадёт в журнал.
+if (-not (Test-Path -LiteralPath (Join-Path $env:LOCALAPPDATA 'NotifyHub\NotifyHub.exe'))) {
+    Write-Log 'WARNING: NotifyHub is not installed; local notifications will be logged as errors'
+}
+
 Write-Log 'started via task'
 'ShotTool installed to C:\Program Files\ShotTool'

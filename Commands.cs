@@ -1,4 +1,4 @@
-﻿// Интерфейс команд приложения (снимки, списки и т. п.).
+// Интерфейс команд приложения (снимки, списки и т. п.).
 //
 // Команды приходят снаружи через именованный пайп \\.\pipe\ShotTool.command —
 // это готовый контракт для InputHelper: одна строка на команду, ответ "ok".
@@ -8,6 +8,7 @@
 //   page              — снимок страницы активного браузера (Win+.)
 //   list.close        — закрыть списки последних файлов (Esc)
 //   already.running   — второй экземпляр просит показать «уже запущен»
+//   tray.cursor       — перевести курсор на иконку в трее (действие уведомления)
 //   record.toggle     — запись экрана: начать или остановить
 //   record.stop       — остановить запись экрана
 //   ping              — проверка живой связи
@@ -32,6 +33,7 @@ namespace ShotTool
         public const string AlreadyRunning = "already.running";
         public const string RecordToggle = "record.toggle";
         public const string RecordStop = "record.stop";
+        public const string TrayCursor = "tray.cursor";
         public const string Ping = "ping";
     }
 

@@ -34,7 +34,6 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
 using DualListUi;
-using NotifyUi;
 
 namespace ShotTool
 {
@@ -1560,15 +1559,13 @@ namespace ShotTool
             touchpad.TwoFingerMoved += delegate(int dx)
             {
                 int px = (int)Math.Round(dx * TouchpadScale);
-                // Курсор на плашке уведомления — смахивание закрывает её (вправо).
-                if (Notifications.Swipe(px)) return;
+                // Свайпы по плашке уведомления обрабатывает сам NotifyHub;
+                // ShotTool's TouchpadRaw управляет только списками.
                 if (listControl == null || openLists.Count == 0) return;
                 listControl.ApplySwipeDelta(px);
             };
             touchpad.TwoFingerEnded += delegate
             {
-                // Если жест «поймала» плашка, она сама закроется или вернётся на место.
-                Notifications.SwipeEnd();
                 if (listControl != null) listControl.EndSwipe();
             };
             touchpad.Start();
@@ -1608,7 +1605,7 @@ namespace ShotTool
             recAnimTimer.Tick += delegate { recordingIconLit = !recordingIconLit; ApplyTrayIcon(); };
             // Список кодеков ffmpeg заранее, чтобы первая запись не ждала проверки.
             System.Threading.ThreadPool.QueueUserWorkItem(delegate { RecorderHost.Warmup(); });
-            Notifications.Show("Программа запущена");
+            HubNotify.Show("Программа запущена");
         }
 
         /// <summary>
@@ -1703,10 +1700,10 @@ namespace ShotTool
                     break;
 
                 case CommandNames.AlreadyRunning:
-                    Notify("Программа уже запущена", delegate
-                    {
-                        if (marshal != null) marshal.BeginInvoke((Action)MoveCursorToTrayIcon);
-                    });
+                    HubNotify.ShowAlreadyRunning("Программа уже запущена");
+                    break;
+                case CommandNames.TrayCursor:
+                    MoveCursorToTrayIcon();
                     break;
                 case CommandNames.Ping: break;
                 default: Log.Write("unknown command: " + command); break;
@@ -2013,17 +2010,12 @@ namespace ShotTool
 
         void Notify(string text)
         {
-            Notifications.Show(text);
-        }
-
-        void Notify(string text, Action action)
-        {
-            Notifications.Show(text, action);
+            HubNotify.Show(text);
         }
 
         void Notify(string text, string filePath)
         {
-            Notifications.Show(text, null, filePath);
+            HubNotify.ShowCopy(text, filePath);
         }
 
         /// <summary>Действие по клику на «Программа уже запущена»: курсор на иконку в трее.</summary>
@@ -3221,13 +3213,8 @@ namespace ShotTool
         [STAThread]
         static void Main(string[] args)
         {
-            // Настройка переносимого модуля уведомлений (цвета и заголовок ShotTool).
-            NotifyUi.Notifications.Title = "ShotTool";
-            NotifyUi.Notifications.Accent = Color.FromArgb(178, 58, 58);
-            NotifyUi.Notifications.AccentDark = Color.FromArgb(122, 32, 32);
-            NotifyUi.Notifications.TimeColor = Color.FromArgb(214, 168, 168);
-            NotifyUi.Notifications.HideSeconds = 10;
-            NotifyUi.Notifications.Log = Log.Write;
+            // Уведомления показывает NotifyHub; здесь только настраиваем журнал клиента.
+            HubNotify.Initialize();
 
             // Логируем необработанные исключения, чтобы не терять причину.
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -3258,6 +3245,14 @@ namespace ShotTool
                 {
                     Log.Write("--fullshot failed: " + error);
                 }
+                return;
+            }
+
+            // Команда от действия уведомления NotifyHub: передать её работающему
+            // экземпляру и сразу выйти (например, --command tray.cursor).
+            if (args.Length >= 2 && string.Equals(args[0], "--command", StringComparison.OrdinalIgnoreCase))
+            {
+                if (AnotherInstanceRunning()) SendCommand(args[1]);
                 return;
             }
 
@@ -3316,6 +3311,13 @@ namespace ShotTool
         /// <summary>Сообщить работающему экземпляру, что его пытались запустить второй раз.</summary>
         static void SendAlreadyRunning()
         {
+            SendCommand(CommandNames.AlreadyRunning);
+        }
+
+        /// <summary>Передать команду работающему экземпляру (пайп, при неудаче — файловая очередь).</summary>
+        static void SendCommand(string command)
+        {
+            if (string.IsNullOrEmpty(command)) return;
             try
             {
                 using (System.IO.Pipes.NamedPipeClientStream pipe = new System.IO.Pipes.NamedPipeClientStream(
@@ -3325,7 +3327,7 @@ namespace ShotTool
                     using (System.IO.StreamWriter writer = new System.IO.StreamWriter(pipe, System.Text.Encoding.UTF8) { AutoFlush = true })
                     using (System.IO.StreamReader reader = new System.IO.StreamReader(pipe, System.Text.Encoding.UTF8))
                     {
-                        writer.WriteLine(CommandNames.AlreadyRunning);
+                        writer.WriteLine(command);
                         try { reader.ReadLine(); } catch { }   // ответ "ok", чтобы сервер не ждал и не рвал пайп
                     }
                     return;   // запись прошла — файловая очередь не нужна
@@ -3339,8 +3341,8 @@ namespace ShotTool
                 string dir = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "ShotTool", "commands");
                 System.IO.Directory.CreateDirectory(dir);
                 System.IO.File.WriteAllText(
-                    System.IO.Path.Combine(dir, "already-running-" + Guid.NewGuid().ToString("N") + ".cmd"),
-                    CommandNames.AlreadyRunning);
+                    System.IO.Path.Combine(dir, "command-" + Guid.NewGuid().ToString("N") + ".cmd"),
+                    command);
             }
             catch { }
         }

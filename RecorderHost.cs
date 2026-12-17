@@ -3,7 +3,6 @@
 using System;
 using System.Diagnostics;
 using System.IO;
-using NotifyUi;
 using Recording;
 
 namespace ShotTool
@@ -17,11 +16,12 @@ namespace ShotTool
             Recorder.Translate = delegate(string s) { return s; };
             Recorder.Notify = delegate(string text, bool important)
             {
-                // Клик по уведомлению о записи открывает её файл в Проводнике (с выделением).
+                // Клик по уведомлению о записи открывает её файл в Проводнике (с выделением),
+                // Ctrl+C копирует файл. Пока файла нет — клик открывает папку.
                 if (!string.IsNullOrEmpty(Recorder.OutputPath))
-                    Notifications.Show(text, delegate { Reveal(Recorder.OutputPath); }, Recorder.OutputPath);
+                    HubNotify.ShowRecording(text, Recorder.OutputPath);
                 else
-                    Notifications.Show(text);
+                    HubNotify.Show(text);
             };
             Recorder.Options = BuildOptions;
             Recorder.StateChanged += delegate
@@ -44,27 +44,6 @@ namespace ShotTool
         public static void Warmup() { Recorder.Warmup(); }
         public static string StatusText() { return Recorder.StatusText(); }
         public static string RecordingsDir() { return Recorder.RecordingsDir(); }
-
-        /// <summary>Открывает Проводник с выделением файла записи (или хотя бы его папку).</summary>
-        static void Reveal(string path)
-        {
-            try
-            {
-                if (!string.IsNullOrEmpty(path) && File.Exists(path))
-                {
-                    Process.Start("explorer.exe", "/select,\"" + path + "\"");
-                    Log.Write("recording reveal: " + path);
-                    return;
-                }
-                string dir = string.IsNullOrEmpty(path) ? null : Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
-                {
-                    Process.Start("explorer.exe", "\"" + dir + "\"");
-                    Log.Write("recording reveal folder: " + dir);
-                }
-            }
-            catch (Exception ex) { Log.Write("recording reveal ERR: " + ex.Message); }
-        }
 
         /// <summary>Настройки записи: необязательный файл %APPDATA%\ShotTool\recorder.txt (key=value).</summary>
         static RecorderSettings BuildOptions()
