@@ -14,6 +14,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -89,17 +90,22 @@ namespace ShotTool
         static void Send(string text, List<Dictionary<string, object>> bindings)
         {
             if (string.IsNullOrEmpty(text)) return;
+            string requestId = "shottool-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+            long createdAtMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+            Stopwatch sendWatch = Stopwatch.StartNew();
+            Log.Write("notifyhub: send id=" + requestId + " createdAt=" + createdAtMs);
             try
             {
                 JavaScriptSerializer serializer = new JavaScriptSerializer();
                 Dictionary<string, object> request = new Dictionary<string, object>();
                 request["protocol"] = "notifyhub/1";
-                request["id"] = "shottool-" + Guid.NewGuid().ToString("N").Substring(0, 8);
+                request["id"] = requestId;
                 request["type"] = "show";
                 request["appId"] = AppId;
                 request["title"] = Title;
                 request["text"] = text;
                 request["icon"] = Application.ExecutablePath;
+                request["createdAt"] = createdAtMs;
                 request["durationSeconds"] = DurationSeconds;
 
                 Dictionary<string, object> theme = new Dictionary<string, object>();
@@ -117,11 +123,20 @@ namespace ShotTool
                 catch { }
                 object okValue;
                 bool ok = response != null && response.TryGetValue("ok", out okValue) && okValue is bool && (bool)okValue;
-                if (!ok) Log.Write("notifyhub: " + ErrorMessage(response));
+                if (ok)
+                {
+                    Log.Write("notifyhub: sent id=" + requestId + " in " + sendWatch.ElapsedMilliseconds + "ms");
+                }
+                else
+                {
+                    Log.Write("notifyhub: " + requestId + " failed in " + sendWatch.ElapsedMilliseconds
+                        + "ms: " + ErrorMessage(response));
+                }
             }
             catch (Exception ex)
             {
-                Log.Write("notifyhub: " + ex.Message);
+                Log.Write("notifyhub: " + requestId + " exception in " + sendWatch.ElapsedMilliseconds
+                    + "ms: " + ex.Message);
             }
         }
 

@@ -42,8 +42,17 @@ namespace NotifyHub.Client
             if (string.IsNullOrEmpty(requestJson)) throw new ArgumentException("requestJson is empty", "requestJson");
             if (timeoutMs < 100) timeoutMs = 100;
 
+            Stopwatch elapsed = Stopwatch.StartNew();
             string response;
-            if (TrySend(requestJson, Math.Min(timeoutMs, 1000), out response)) return response;
+            // Если сервера нет, не тратим полную секунду на Connect: сразу
+            // переходим к запуску. Если сервер есть — даём ему обычный шанс.
+            bool hubRunning = HubMutexExists();
+            int firstTimeout = Math.Min(timeoutMs, hubRunning ? 1000 : 150);
+            if (TrySend(requestJson, firstTimeout, out response))
+            {
+                HubLog("send ok in " + elapsed.ElapsedMilliseconds + "ms");
+                return response;
+            }
 
             string exe = FindHubExecutable();
             if (string.IsNullOrEmpty(exe))
@@ -54,7 +63,8 @@ namespace NotifyHub.Client
             // medium-integrity clients. Explorer is medium and launches the
             // server at the normal user level.
             bool elevated = IsElevated();
-            HubLog((elevated ? "starting via explorer " : "starting ") + exe);
+            HubLog((elevated ? "starting via explorer " : "starting ") + exe
+                + " after " + elapsed.ElapsedMilliseconds + "ms");
             ProcessStartInfo info;
             if (elevated)
             {
@@ -75,8 +85,13 @@ namespace NotifyHub.Client
             {
                 Thread.Sleep(100);
                 waited += 100;
-                if (TrySend(requestJson, Math.Min(timeoutMs, 1000), out response)) return response;
+                if (TrySend(requestJson, Math.Min(timeoutMs, 1000), out response))
+                {
+                    HubLog("send ok after startup in " + elapsed.ElapsedMilliseconds + "ms");
+                    return response;
+                }
             }
+            HubLog("send gave up after " + elapsed.ElapsedMilliseconds + "ms");
             throw new InvalidOperationException("NotifyHub did not start in time");
         }
 
@@ -144,6 +159,31 @@ namespace NotifyHub.Client
         {
             try { return !string.IsNullOrEmpty(path) && File.Exists(path); }
             catch { return false; }
+        }
+
+        static bool HubMutexExists()
+        {
+            try
+            {
+                using (Mutex mutex = Mutex.OpenExisting(
+                    "Local\\NotifyHub.v1.s" + Process.GetCurrentProcess().SessionId))
+                {
+                    return true;
+                }
+            }
+            catch (WaitHandleCannotBeOpenedException)
+            {
+                return false;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Mutex есть, но открыть его нельзя — сервер, вероятно, жив.
+                return true;
+            }
+            catch
+            {
+                return false;
+            }
         }
 
         static bool IsElevated()
