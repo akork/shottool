@@ -33,6 +33,9 @@
 //   * наведение на поле времени показывает квадратик выбора, клик отмечает файл;
 //   * клик — Open; удержание — Reveal; tap-and-drag — TerminalReveal;
 //   * перетаскивание отдаёт все выбранные файлы плюс тот, с которого начали;
+//     в режиме выделения клик без движения переключает выбор, а движение
+//     перетаскивает выбранные файлы (плюс строку, с которой начали);
+//     при перетаскивании нескольких файлов показывается стопка строк с их числом;
 //   * свайп влево удаляет: красная полоса, затем 5 секунд «Отменить»;
 //   * в правом верхнем углу — восстановление последнего удалённого файла.
 using System;
@@ -410,6 +413,181 @@ sealed class DragZoneOverlay : Form
     }
 }
 
+
+/// <summary>Стопка строк, которые сейчас перетаскиваются: имена файлов и их количество.</summary>
+sealed class DragStackOverlay : Form
+{
+    const int MaxCards = 4;
+    const double FullOpacity = 0.97;
+    readonly System.Windows.Forms.Timer animTimer;
+    readonly Font titleFont;
+    readonly Font rowFont;
+    readonly string[] files;
+    readonly int visible;
+    readonly int cardW, cardH, stepX, stepY, pad, headerH;
+    readonly float radius;
+    float fan;
+    DateTime started;
+    Point pos;
+    bool closing;
+
+    public DragStackOverlay(string[] files, Point sourceScreen)
+    {
+        this.files = files ?? new string[0];
+        visible = Math.Max(0, Math.Min(this.files.Length, MaxCards));
+        rowFont = new Font(SystemFonts.MenuFont.FontFamily, SystemFonts.MenuFont.SizeInPoints, FontStyle.Regular);
+        titleFont = new Font(SystemFonts.MenuFont, FontStyle.Bold);
+        cardH = rowFont.Height + 14;
+        cardW = Math.Max(220, Math.Min(360, rowFont.Height * 11));
+        stepX = Math.Max(6, rowFont.Height / 3);
+        stepY = Math.Max(4, rowFont.Height / 4);
+        pad = Math.Max(7, rowFont.Height / 4);
+        headerH = titleFont.Height + 4;
+        Width = cardW + Math.Max(0, visible - 1) * stepX + pad * 2;
+        Height = headerH + cardH + Math.Max(0, visible - 1) * stepY + pad * 2;
+        radius = Math.Max(14f, rowFont.Height * 0.6f);
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        TopMost = true;
+        BackColor = Color.FromArgb(40, 40, 40);
+        AllowDrop = false;
+        SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
+        using (GraphicsPath rp = Rounded.Rect(0, 0, Width, Height, radius))
+            Region = new Region(rp);
+        pos = sourceScreen;
+        Location = pos;
+        Opacity = 0;
+        Show();
+        animTimer = new System.Windows.Forms.Timer();
+        animTimer.Interval = 16;
+        animTimer.Tick += delegate { Tick(); };
+        started = DateTime.Now;
+        animTimer.Start();
+    }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle |= 0x00000020;   // WS_EX_TRANSPARENT: не мешает Drag&Drop под курсором
+            cp.ExStyle |= 0x00080000;   // WS_EX_LAYERED
+            cp.ExStyle |= 0x08000000;   // WS_EX_NOACTIVATE
+            cp.ExStyle |= 0x00000080;   // WS_EX_TOOLWINDOW
+            return cp;
+        }
+    }
+
+    void Tick()
+    {
+        if (closing) return;
+        double ms = (DateTime.Now - started).TotalMilliseconds;
+        float appear = (float)Math.Min(1.0, ms / 180.0);
+        appear = 1f - (float)Math.Pow(1 - appear, 3);
+        fan = appear;
+        try { Opacity = FullOpacity * Math.Min(1.0, ms / 140.0); } catch { }
+        Point cursor = Cursor.Position;
+        Rectangle area = Screen.FromPoint(cursor).WorkingArea;
+        int off = Math.Max(10, rowFont.Height / 2);
+        int tx = cursor.X + off;
+        int ty = cursor.Y + off;
+        if (tx + Width > area.Right) tx = area.Right - Width;
+        if (ty + Height > area.Bottom) ty = area.Bottom - Height;
+        if (tx < area.Left) tx = area.Left;
+        if (ty < area.Top) ty = area.Top;
+        pos = new Point(
+            (int)Math.Round(pos.X + (tx - pos.X) * 0.35),
+            (int)Math.Round(pos.Y + (ty - pos.Y) * 0.35));
+        Location = pos;
+        Invalidate();
+    }
+
+    public void CloseStack()
+    {
+        if (closing) return;
+        closing = true;
+        try { animTimer.Stop(); } catch { }
+        DateTime t0 = DateTime.Now;
+        while (!IsDisposed)
+        {
+            double t = (DateTime.Now - t0).TotalMilliseconds / 140.0;
+            if (t >= 1) break;
+            try { Opacity = FullOpacity * (1 - t); } catch { }
+            Update();
+            System.Threading.Thread.Sleep(6);
+        }
+        try { Hide(); } catch { }
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        using (GraphicsPath panel = Rounded.Rect(0.5f, 0.5f, Width - 1, Height - 1, radius))
+        using (SolidBrush fill = new SolidBrush(Color.FromArgb(40, 40, 40)))
+            g.FillPath(fill, panel);
+        using (GraphicsPath border = Rounded.Rect(1.5f, 1.5f, Width - 3, Height - 3, radius))
+        using (Pen pen = new Pen(Color.FromArgb(190, DualListPalette.Accent), 2f))
+            g.DrawPath(pen, border);
+        string header = files.Length + " " + FileWord(files.Length);
+        TextRenderer.DrawText(g, header, titleFont, new Rectangle(pad, pad, Width - pad * 2, headerH + 2), Color.White,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        for (int i = visible - 1; i >= 0; i--)
+        {
+            int dx = pad + (int)Math.Round(i * stepX * fan);
+            int dy = pad + headerH + (int)Math.Round(i * stepY * fan);
+            DrawCard(g, i, new Rectangle(dx, dy, cardW, cardH));
+        }
+    }
+
+    void DrawCard(Graphics g, int index, Rectangle r)
+    {
+        float rad = Math.Max(6f, rowFont.Height * 0.3f);
+        using (GraphicsPath cardPath = Rounded.Rect(r.X, r.Y, r.Width, r.Height, rad))
+        {
+            using (SolidBrush fill = new SolidBrush(index == 0 ? Color.FromArgb(252, 251, 251) : Color.FromArgb(230, 228, 228)))
+                g.FillPath(fill, cardPath);
+            using (Pen pen = new Pen(Color.FromArgb(200, 200, 200), 1.4f)) g.DrawPath(pen, cardPath);
+        }
+        int barW = Math.Max(3, rowFont.Height / 7);
+        using (GraphicsPath bar = Rounded.Rect(r.Left + barW, r.Top + 8, barW, Math.Max(2, r.Height - 16), barW / 2f))
+        using (SolidBrush accent = new SolidBrush(DualListPalette.Accent))
+            g.FillPath(accent, bar);
+        string name = System.IO.Path.GetFileName(files[index]);
+        if (string.IsNullOrEmpty(name)) name = files[index];
+        Rectangle text = new Rectangle(r.Left + barW * 2 + 12, r.Top, r.Width - barW * 2 - 22, r.Height);
+        TextRenderer.DrawText(g, name, rowFont, text, DualListPalette.Text,
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+    }
+
+    static string FileWord(int n)
+    {
+        int a = Math.Abs(n) % 100;
+        if (a >= 11 && a <= 19) return "файлов";
+        switch (Math.Abs(n) % 10)
+        {
+            case 1: return "файл";
+            case 2:
+            case 3:
+            case 4: return "файла";
+            default: return "файлов";
+        }
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        if (disposing)
+        {
+            if (animTimer != null) animTimer.Dispose();
+            if (rowFont != null) rowFont.Dispose();
+            if (titleFont != null) titleFont.Dispose();
+        }
+        base.Dispose(disposing);
+    }
+}
 sealed class WindowBlurOverlay : Form
 {
     [DllImport("user32.dll")] static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint key, byte alpha, uint flags);
@@ -3520,10 +3698,28 @@ namespace DualListUi
 
             dragZoneCenter = PointToScreen(pressPoint);
             PrepareDragZones(idx, path);
-            try { DoDragDrop(new DataObject(DataFormats.FileDrop, files.ToArray()), DragDropEffects.Copy); }
+            DragStackOverlay stack = null;
+            try
+            {
+                if (files.Count > 1)
+                {
+                    // На передней карточке — файл, за который взялись; за ним остальные.
+                    List<string> shown = new List<string>();
+                    shown.Add(path);
+                    foreach (string f in files)
+                        if (!string.Equals(f, path, StringComparison.OrdinalIgnoreCase)) shown.Add(f);
+                    stack = new DragStackOverlay(shown.ToArray(), Cursor.Position);
+                }
+                DoDragDrop(new DataObject(DataFormats.FileDrop, files.ToArray()), DragDropEffects.Copy);
+            }
             catch { }
             finally
             {
+                if (stack != null)
+                {
+                    try { stack.CloseStack(); } catch { }
+                    try { stack.Dispose(); } catch { }
+                }
                 HideDragZones();
                 suppressRightClickUntil = DateTime.Now.AddMilliseconds(600);
                 Capture = false;
@@ -3720,11 +3916,15 @@ namespace DualListUi
 
                 Focus();
                 int idx = HitTest(e.Location);
-                // В режиме выделения клик по строке переключает выбор.
+                // В режиме выделения нажатие запоминает строку: короткий клик
+                // переключит выбор на отпускании, а движение начнёт перетаскивание.
                 if (selectionMode && !selectionClosing && idx >= 0 && PathAt(idx) != null)
                 {
-                    ToggleSelection(PathAt(idx));
-                    copied = true;
+                    pressIndex = idx;
+                    pressPoint = e.Location;
+                    dragging = false;
+                    copied = false;
+                    StopHold();
                     base.OnMouseDown(e);
                     return;
                 }
@@ -3819,7 +4019,18 @@ namespace DualListUi
             }
             if (selectionMode)
             {
+                // В режиме выделения короткий клик без движения переключает выбор;
+                // если успело начаться перетаскивание, pressIndex уже сброшен.
+                bool toggle = e.Button == MouseButtons.Left && pressIndex >= 0 && !dragging && !copied;
+                int toggleRow = pressIndex;
                 pressIndex = -1;
+                dragging = false;
+                if (toggle)
+                {
+                    string path = PathAt(toggleRow);
+                    if (path != null) ToggleSelection(path);
+                    copied = true;
+                }
                 base.OnMouseUp(e);
                 return;
             }
