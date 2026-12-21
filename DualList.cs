@@ -455,7 +455,7 @@ sealed class DragStackOverlay : Form
         SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer, true);
         using (GraphicsPath rp = Rounded.Rect(0, 0, Width, Height, radius))
             Region = new Region(rp);
-        pos = sourceScreen;
+        pos = TargetFor(sourceScreen);
         Location = pos;
         Opacity = 0;
         Show();
@@ -489,20 +489,26 @@ sealed class DragStackOverlay : Form
         appear = 1f - (float)Math.Pow(1 - appear, 3);
         fan = appear;
         try { Opacity = FullOpacity * Math.Min(1.0, ms / 140.0); } catch { }
-        Point cursor = Cursor.Position;
+        Point target = TargetFor(Cursor.Position);
+        pos = new Point(
+            (int)Math.Round(pos.X + (target.X - pos.X) * 0.35),
+            (int)Math.Round(pos.Y + (target.Y - pos.Y) * 0.35));
+        Location = pos;
+        Invalidate();
+    }
+
+    /// <summary>Плашка под курсором и его значком перетаскивания: ниже и правее, в пределах экрана.</summary>
+    Point TargetFor(Point cursor)
+    {
         Rectangle area = Screen.FromPoint(cursor).WorkingArea;
-        int off = Math.Max(10, rowFont.Height / 2);
-        int tx = cursor.X + off;
-        int ty = cursor.Y + off;
+        Size cs = SystemInformation.CursorSize;
+        int tx = cursor.X + Math.Max(20, cs.Width);
+        int ty = cursor.Y + Math.Max(28, cs.Height + 4);
         if (tx + Width > area.Right) tx = area.Right - Width;
         if (ty + Height > area.Bottom) ty = area.Bottom - Height;
         if (tx < area.Left) tx = area.Left;
         if (ty < area.Top) ty = area.Top;
-        pos = new Point(
-            (int)Math.Round(pos.X + (tx - pos.X) * 0.35),
-            (int)Math.Round(pos.Y + (ty - pos.Y) * 0.35));
-        Location = pos;
-        Invalidate();
+        return new Point(tx, ty);
     }
 
     public void CloseStack()
