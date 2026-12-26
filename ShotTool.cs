@@ -1347,6 +1347,7 @@ namespace ShotTool
             System.Drawing.Imaging.BitmapData data = null;
             try
             {
+                if (bmp == null || bmp.Width <= 0 || bmp.Height <= 0) return;
                 data = bmp.LockBits(new Rectangle(0, 0, bmp.Width, bmp.Height),
                     System.Drawing.Imaging.ImageLockMode.ReadOnly,
                     System.Drawing.Imaging.PixelFormat.Format32bppArgb);
@@ -1488,6 +1489,10 @@ namespace ShotTool
         const float TouchpadScale = 0.35f;   // пикселей на единицу координаты точпада
         readonly List<Form> openLists = new List<Form>();
         PreviewPopup preview;
+        // ВАЖНО: Bitmap из previewCache можно использовать только под previewLock,
+        // включая всё время PreviewPopup.ShowBitmap: фоновый PreloadPreview заменяет
+        // и освобождает старые превью, и без блокировки GDI+ получает освобождённый
+        // Bitmap (AccessViolation в CopyMemory).
         readonly object previewLock = new object();
         readonly Dictionary<string, Bitmap> previewCache = new Dictionary<string, Bitmap>();
         readonly Dictionary<string, DateTime> previewStamp = new Dictionary<string, DateTime>();
@@ -3012,12 +3017,18 @@ namespace ShotTool
                 {
                     Rectangle sa = Screen.FromPoint(Cursor.Position).WorkingArea;
                     PreloadPreview(path, Math.Max(200, (int)(sa.Width * 0.66)), Math.Max(150, (int)(sa.Height * 0.60)));
-                    lock (previewLock) previewCache.TryGetValue(path, out bmp);
                 }
-                if (bmp == null) return;
-
                 if (preview == null || preview.IsDisposed) preview = new PreviewPopup();
-                preview.ShowBitmap(bmp);
+
+                // Показ держит previewLock: фоновый PreloadPreview не должен освободить
+                // Bitmap, пока GDI+ копирует его пиксели в слоистое окно (иначе
+                // AccessViolation в CopyMemory). Внутри блокировки берём актуальный
+                // битмап заново — между проверкой и показом кэш мог обновиться.
+                lock (previewLock)
+                {
+                    if (!previewCache.TryGetValue(path, out bmp) || bmp == null) return;
+                    preview.ShowBitmap(bmp);
+                }
             }
             catch { }
         }
@@ -3123,6 +3134,15 @@ namespace ShotTool
 
                 lock (previewLock)
                 {
+                    // Другой поток мог уже положить превью этой же версии файла: не
+                    // заменяем и не освобождаем его — оно может прямо сейчас
+                    // использоваться в PreviewPopup.ShowBitmap.
+                    DateTime known;
+                    if (previewCache.ContainsKey(path) && previewStamp.TryGetValue(path, out known) && known == stamp)
+                    {
+                        scaled.Dispose();
+                        return;
+                    }
                     if (previewCache.ContainsKey(path)) previewCache[path].Dispose();
                     previewCache[path] = scaled;
                     previewStamp[path] = stamp;
